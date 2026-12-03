@@ -1,4 +1,4 @@
-# Statistics helpers (qPCR.R) and the limma normalisation.
+# Statistics helpers; the dCq values and limma itself are tested in test-quantification.R.
 
 test_that("significance symbols use one scheme for table and plots", {
   p <- c(0, 0.00005, 0.0001, 0.0005, 0.001, 0.005, 0.01, 0.03, 0.05, 0.051, 1, NA)
@@ -6,29 +6,16 @@ test_that("significance symbols use one scheme for table and plots", {
                c("****", "****", "****", "***", "***", "**", "**", "*", "*", "ns", "ns", ""))
 })
 
-test_that("deltaCt uses the mean reference Cq of each sample", {
-  quietly(testServer(server, {
-    setup_multi(session)
-    ht <- multiData2()$data.ht
-    norm <- normalize_deltaCt_by_sample(ht, "ref G")
-    X <- Biobase::exprs(ht); N <- Biobase::exprs(norm)
-    s <- Biobase::pData(ht)$Sample; g <- Biobase::featureNames(ht)
-    cols <- which(s == "WT T1")
-    ref_mean <- mean(X[g == "ref G", cols], na.rm = TRUE)
-    expect_equal(unname(N[g == "GOI 1", cols]), unname(X[g == "GOI 1", cols] - ref_mean))
-  }))
-})
 
-test_that("deltaCt has results where the matching reference replicate was filtered out", {
-  # per-replicate pairing (HTqPCR) gave NA wherever the reference replicate in the same position was missing
+test_that("statistics have results where a reference replicate was filtered out", {
   quietly(testServer(server, {
     setup_multi(session)
-    ht <- multiData2()$data.ht
-    s <- Biobase::pData(ht)$Sample; g <- Biobase::featureNames(ht)
-    col <- which(s == "WT T1")[1]
-    X <- Biobase::exprs(ht); X[g == "ref G", col] <- NA; Biobase::exprs(ht) <- X
-    N <- Biobase::exprs(normalize_deltaCt_by_sample(ht, "ref G"))
-    expect_false(is.na(N[g == "GOI 1", col]))
+    d <- multiData2()$SamplesAnalysed
+    d$Ct[which(d$Sample == "WT T1" & d$Gene == "ref G")[1]] <- NA
+    u <- quantify(d, "ref G")$units
+    # all three target replicates keep a dCq although the reference has only two valid values left
+    expect_equal(sum(u$Sample == "WT T1" & u$Gene == "GOI 1"), 3)
+    expect_false(anyNA(u$dCq))
   }))
 })
 
@@ -53,14 +40,10 @@ test_that("biological aggregation: one mean value per biological sample", {
 test_that("limma works when a sample has a single value", {
   quietly(testServer(server, {
     setup_multi(session)
-    ht <- multiData2()$data.ht
-    tr <- limma_name(Biobase::pData(ht)$Sample)
-    keep <- tr != "WT.T1" | !duplicated(tr)   # WT T1 with one column only
-    q <- ht[, keep]; tr <- tr[keep]
-    design <- model.matrix(~ 0 + tr); colnames(design) <- sub("^tr", "", colnames(design))
-    res <- limma_qpcr(normalize_deltaCt_by_sample(q, "ref G"), design,
-                      limma::makeContrasts(contrasts = "WT.T1 - WT.C", levels = design), "BH")
-    expect_false(all(is.na(res[["WT.T1 - WT.C"]]$p.value)))
+    u <- quantify(multiData2()$SamplesAnalysed, "ref G")$units
+    u <- u[!(u$Sample == "WT T1" & u$unit != "1"), ]   # WT T1 with one replicate only
+    res <- limma_table(calHTqPCR(u, "WT.T1:WT.C", 2, "BH"))
+    expect_false(all(is.na(res$p.value)))
   }))
 })
 

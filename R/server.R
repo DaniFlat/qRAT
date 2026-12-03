@@ -3,63 +3,10 @@
 #' @author Daniel Flatschacher
 ####
 
-####
-# Packages
-####
-
-#' @import shiny
-#' @import ggplot2
-#' @importFrom shinyjs runExample alert
-#' @importFrom DT dataTableOutput renderDataTable JS
-#' @importFrom dplyr last first between summarize
-#' @importFrom magrittr extract
-#' @importFrom methods show
-#' @importFrom methods removeClass
-#' @importFrom tools file_ext
-#' @importFrom HTqPCR normalizeCtData limmaCtData
-#' @importFrom limma makeContrasts
-#' @importFrom ggiraph girafe renderGirafe girafeOutput opts_sizing opts_tooltip opts_hover opts_selection opts_zoom opts_toolbar
-#' @importFrom shinyWidgets virtualSelectInput
-#' @importFrom shinyjqui orderInput
-
-
-library("shiny")
-library("bslib")
-library("shinyWidgets")
-library("HTqPCR")
-library("ddCt")
-library("ggiraph")
-#library("shinyjs")
-#library("ggplot2")
-library("scales")
-library("data.table")
-library("DT")
-library("dplyr")
-library("waiter")
-library("tidyr")
-library("magrittr")
-library("shinycssloaders")
-library("xfun")
-library("viridisLite")
-library("shinyjqui")
-library("ggpubr")
-library("rlang")
 
 server <- function(input, output, session) {
   
-  waiter_hide()
-  MP_files_validated <- reactiveVal(FALSE)
-
-  # Send an input update only when the choices really changed (per session).
-  # Without this, every filter change re-sent the choices, reset user selections
-  # (reference genes, calibrator, sample order) and re-triggered the downstream chain.
-  # Reactive in einem Observer lesen: ein Fehler (z. B. aus einem fehlerhaften Upload) ergibt NULL.
-  # Unbehandelte Fehler in Observern beenden in Shiny die ganze Sitzung (grauer Bildschirm);
-  # req()-Abbrüche werden unverändert weitergereicht.
-  safely <- function(expr) {
-    tryCatch(expr, error = function(e) if (inherits(e, "shiny.silent.error")) stop(e) else NULL)
-  }
-
+  ## send an input update only when the choices changed (keeps the user's selection)
   last_sent_choices <- list()
   send_if_changed <- function(key, choices, update) {
     if (identical(last_sent_choices[[key]], choices)) return(invisible(FALSE))
@@ -67,995 +14,350 @@ server <- function(input, output, session) {
     update()
     invisible(TRUE)
   }
-  
-  
-  check_filetype <- function(failed = FALSE) {
-    modalDialog(
-      title = "File Upload",
-      
-      if (failed){
-        div(icon("circle-exclamation", style = "color: red;"), tags$b("Invalid file type", style = "color: red;"))}
-      else {
-        removeModal()
-      },
-      footer = tagList(
-        modalButton("Close (Esc)")
-      )
-    )
+
+  ## selection from a loaded settings file if it fits the choices of the input, otherwise the default
+  restored_values <- list()
+  restored <- function(id, default, choices) {
+    v <- restored_values[[id]]
+    if (length(v) > 0 && all(v %in% choices)) v else default
   }
-  
-  
-  
-  
-  
-  # --- Hilfsfunktion für den Validierungs-Dialog ---
-  SP_validateInputFile <- function(Sample_Column, Well_Column, Gene_Column, Cq_Column) {
-    # Zählen, wie viele Checks erfolgreich waren
-    success_count <- sum(c(TRUE, Sample_Column, Well_Column, Gene_Column, Cq_Column))
-    all_clear <- success_count == 5
-    
-    # CSS für die Status-Elemente
-    status_row <- function(label, is_valid, icon_name) {
-      div(
-        style = "display: flex; justify-content: space-between; align-items: center; padding: 10px; border-bottom: 1px solid #eee;",
-        div(tags$span(icon(icon_name), style = "margin-right: 10px; color: #555;"), tags$b(label)),
-        if (is_valid) {
-          span(class = "badge bg-success", style = "padding: 8px 12px; border-radius: 20px;", icon("check"), " Found")
-        } else {
-          span(class = "badge bg-danger", style = "padding: 8px 12px; border-radius: 20px;", icon("xmark"), " Missing")
-        }
-      )
-    }
-    
-    modalDialog(
-      title = tagList(icon("file-circle-check"), " File Validation Report"),
-      size = "m",
-      easyClose = TRUE,
-      
-      div(
-        style = "padding: 10px;",
-        # Header-Status
-        if (all_clear) {
-          div(class = "alert alert-success", style = "border-radius: 10px; border: none; display: flex; align-items: center;",
-              icon("circle-check", class = "fa-2x", style = "margin-right: 15px;"),
-              div(h5("Perfect!", style = "margin:0; font-weight: bold;"), p("The file structure is valid and ready for analysis.", style = "margin:0;"))
-          )
-        } else {
-          div(class = "alert alert-warning", style = "border-radius: 10px; border: none; display: flex; align-items: center;",
-              icon("triangle-exclamation", class = "fa-2x", style = "margin-right: 15px;"),
-              div(h5("Attention Needed", style = "margin:0; font-weight: bold;"), p("Some required columns could not be identified automatically.", style = "margin:0;"))
-          )
-        },
-        
-        br(),
-        
-        # Status Liste
-        div(
-          style = "background: #f8f9fa; border-radius: 10px; border: 1px solid #e9ecef; overflow: hidden;",
-          status_row("File Format (.csv, .txt)", TRUE, "file-code"),
-          status_row("Sample Column", Sample_Column, "vial"),
-          status_row("Well Column", Well_Column, "border-all"),
-          status_row("Gene / Target Column", Gene_Column, "dna"),
-          status_row("Cq / Ct Column", Cq_Column, "chart-line")
-        ),
-        
-        if (!all_clear) {
-          div(style = "margin-top: 15px; padding: 10px;",
-              p(class = "text-muted small", icon("lightbulb"), " Tip: Ensure your column headers match the typical nomenclature (e.g., 'Sample', 'Well', 'Gene', 'Cq') or check for extra headers at the beginning of the file.")
-          )
-        }
-      ),
-      
-      footer = tagList(
-        modalButton("Dismiss", icon = icon("xmark"))
-      )
-    )
+
+
+  ## files to analyse (upload, pasted data or example data), shaped like a fileInput value (name, datapath)
+  example_files <- function(names) {
+    data.frame(name = names, datapath = file.path("www", "example_data", names), stringsAsFactors = FALSE)
   }
-  
-  
-  
-  
-  # Marker, ob die aktuellen Dateien bereits validiert wurden
-  observeEvent(input$plates, {
-    req(input$plates)
-    MP_files_validated(FALSE)
-    
-    ff <- input$plates
-    sep <- if (input$SepM == "tab") "\t" else if (input$SepM == "comma") "," else if (input$SepM == "semicolon") ";" else "auto"
-    all_results <- list()
-    
-    for (i in 1:nrow(ff)) {
-      # gleiche Einlese-Logik wie die Auswertung (inkl. Geräte-Kopfzeilen); Lesefehler beenden die Sitzung nicht
-      rd <- read_plate_file(ff$datapath[i], sep)
-      all_results[[i]] <- list(
-        plateName = ff$name[i],
-        is_sample = is.null(rd$error) && !"Sample" %in% rd$missing,
-        is_well   = is.null(rd$error) && !"Well" %in% rd$missing,
-        is_gene   = is.null(rd$error) && !"Gene" %in% rd$missing,
-        is_cq     = is.null(rd$error) && !"Ct" %in% rd$missing,
-        error     = !is.null(rd$error),
-        errorMessage = rd$error
-      )
-    }
-    
-    MP_validateAllFiles(all_results)
-    MP_files_validated(TRUE)
-  })
-  
-  
-  
-  # --- Hilfsfunktion für den Validierungs-Dialog (Multi Plate) ---
-  MP_validateAllFiles <- function(results) {
-    
-    # Check ob irgendwo ein Fehler vorliegt für das Gesamt-Banner
-    any_error <- any(sapply(results, function(x) x$error || !all(x$is_sample, x$is_well, x$is_gene, x$is_cq)))
-    
-    create_file_box <- function(res) {
-      # Wenn die Datei gar nicht lesbar war
-      if (isTRUE(res$error)) {
-        return(div(
-          style = "margin-bottom: 15px; border: 2px solid #d9534f; border-radius: 10px; overflow: hidden; background: #fff;",
-          div(style = "background: #d9534f; color: white; padding: 10px 15px; display: flex; justify-content: space-between;", 
-              tags$b(res$plateName), icon("circle-xmark")),
-          div(style = "padding: 15px; color: #d9534f; background: #fff5f5;", 
-              tags$b("Critical Error:"), " This file could not be read at all. Please check if the file is empty, corrupted, or uses a completely different separator.")
-        ))
-      }
-      
-      all_clear_file <- all(res$is_sample, res$is_well, res$is_gene, res$is_cq)
-      
-      # Status Badge Helper für die kompakte Ansicht
-      badge_item <- function(label, is_valid) {
-        span(
-          style = paste0("padding: 4px 10px; border-radius: 15px; font-size: 0.8em; margin-right: 5px; margin-bottom: 5px; display: inline-block; ",
-                         if(is_valid) "background: #e8f5e9; color: #2e7d32; border: 1px solid #c8e6c9;" 
-                         else "background: #ffegee; color: #c62828; border: 1px solid #ffcdd2;"),
-          icon(if(is_valid) "check" else "xmark"), " ", label
-        )
-      }
-      
-      div(
-        style = paste0("margin-bottom: 15px; border: 1px solid ", if(all_clear_file) "#e0e0e0" else "#f0ad4e", "; border-radius: 10px; overflow: hidden; background: #fff; shadow: 0 2px 4px rgba(0,0,0,0.05);"),
-        # Dateiname Header
-        div(
-          style = paste0("padding: 8px 15px; display: flex; justify-content: space-between; align-items: center; ",
-                         if(all_clear_file) "background: #f8f9fa; border-bottom: 1px solid #e0e0e0;" 
-                         else "background: #fff8e1; border-bottom: 1px solid #ffe082;"),
-          tags$b(res$plateName, style = if(!all_clear_file) "color: #856404;" else "color: #333;"),
-          if(all_clear_file) icon("circle-check", style = "color: #28a745;") 
-          else icon("triangle-exclamation", style = "color: #f0ad4e;")
-        ),
-        # Badges Bereich
-        div(
-          style = "padding: 12px 15px; background: white;",
-          badge_item("Sample", res$is_sample),
-          badge_item("Well", res$is_well),
-          badge_item("Gene", res$is_gene),
-          badge_item("Cq/Ct", res$is_cq)
-        )
-      )
-    }
-    
+  single_file <- reactiveVal(NULL)
+  multi_files <- reactiveVal(NULL)
+  # column assignment chosen by the user for files whose columns are not recognised (list(cols, wide))
+  single_mapping <- reactiveVal(NULL)
+  multi_mapping <- reactiveVal(NULL)
+  set_single <- function(f) { single_mapping(NULL); single_file(f) }
+  set_multi <- function(f) { multi_mapping(NULL); multi_files(f) }
+  observeEvent(input$dtfile, set_single(input$dtfile))
+  observeEvent(input$plates, set_multi(input$plates))
+  observeEvent(input$example_single, set_single(example_files("single_plate.csv")))
+  observeEvent(input$example_multi, set_multi(example_files(c("plate_1.csv", "plate_2.csv"))))
+
+  # data pasted from a spreadsheet: saved as a text file and read like an upload
+  observeEvent(input$paste_single, {
     showModal(modalDialog(
-      title = tagList(icon("layer-group"), " Multi-Plate Validation Summary"),
-      size = "m",
-      easyClose = FALSE,
-      
-      div(
-        style = "padding: 5px;",
-        # --- Gesamt-Status Banner ---
-        if (!any_error) {
-          div(class = "alert alert-success", style = "border-radius: 10px; border: none; display: flex; align-items: center; margin-bottom: 20px;",
-              icon("circle-check", class = "fa-2x", style = "margin-right: 15px;"),
-              div(tags$b("All plates valid!", style = "font-size: 1.1em;"), br(), "All required columns were found in all uploaded files."))
-        } else {
-          div(class = "alert alert-warning", style = "border-radius: 10px; border: none; display: flex; align-items: center; margin-bottom: 20px;",
-              icon("triangle-exclamation", class = "fa-2x", style = "margin-right: 15px;"),
-              div(tags$b("Validation issues detected"), br(), "Some files are missing columns or couldn't be read. Please check the details below."))
-        },
-        
-        # --- Liste der Dateien ---
-        div(style = "max-height: 400px; overflow-y: auto; padding-right: 5px;",
-            lapply(results, create_file_box)),
-        
-        # --- Tipp Bereich (nur wenn Fehler vorhanden) ---
-        if (any_error) {
-          div(style = "margin-top: 10px; padding: 10px; background: #fdfdfe; border-radius: 8px; border: 1px dashed #dee2e6;",
-              p(class = "text-muted small", style = "margin:0;",
-                icon("lightbulb"), " Tip: If all columns are 'Missing', you likely have selected the wrong separator (Comma vs. Semicolon) or the files have extra header lines.")
-          )
-        }
-      ),
-      
-      footer = tagList(
-        modalButton("Confirm & Close", icon = icon("check"))
-      )
+      title = tagList(icon("paste"), " Paste Data"), size = "l", easyClose = TRUE,
+      p("Copy the table in Excel or in the software of your instrument (including the column headers) and paste it here."),
+      textAreaInput("paste_text", NULL, rows = 12, width = "100%",
+                    placeholder = "Well\tSample\tGene\tCq\nA1\tControl\tGAPDH\t18.2\nA2\tControl\tGAPDH\t18.3\n..."),
+      footer = tagList(modalButton("Cancel"), actionButton("paste_apply", "Use this data", class = "btn-primary", icon = icon("check")))
     ))
-  }
-  
-  
-  
-  
-  
-  
-  
-  ####
-  # Data Processing
-  ####
-  
-  #vectors containing typical column names from different qPCR machines; for user-friendly upload of the input data file
-  #extend these lists in future versions of qRAT
-  sampleColumnList <- c("sample", "sample name", "name")
-  wellColumnList <- c("well")
-  geneColumnList <- c("gene", "target", "target name", "detector", "primer/probe")
-  cqColumnList <- c("ct", "cq")
-
-  # Liest eine Plattendatei ein (Geräte-Kopfzeilen vor der Zeile "Well..." werden übersprungen) und ordnet
-  # die Spalten Well/Sample/Gene/Ct zu. Gibt es mehrere passende Spalten (z. B. "Sample" und "Sample Name"),
-  # gilt die Reihenfolge der Listen oben. Fehler werden zurückgegeben statt geworfen, damit ein fehlerhafter
-  # Upload nicht die Sitzung beendet.
-  # Rückgabe: list(data = data.table(Well, Sample, Gene, Ct) oder NULL, missing = fehlende Spalten, error = Lesefehler)
-  read_plate_file <- function(path, sep) {
-    dt <- tryCatch({
-      file.header <- readLines(con = path, n = 100, warn = FALSE)
-      n.header <- grep("^Well", file.header) - 1
-      if (length(n.header) == 0) n.header <- 0
-      fread(path, header = TRUE, sep = sep, skip = n.header[1])
-    }, error = function(e) e)
-    if (inherits(dt, "error")) return(list(data = NULL, missing = character(0), error = conditionMessage(dt)))
-
-    names_lc <- tolower(names(dt))
-    roles <- list(Well = wellColumnList, Sample = sampleColumnList, Gene = geneColumnList, Ct = cqColumnList)
-    cols <- vapply(roles, function(cands) {
-      hit <- intersect(cands, names_lc)
-      if (length(hit)) hit[1] else NA_character_
-    }, character(1))
-    missing <- names(cols)[is.na(cols)]
-    if (length(missing) > 0) return(list(data = NULL, missing = missing, error = NULL))
-
-    out <- dt[, match(cols, names_lc), with = FALSE]
-    setnames(out, names(cols))
-    # Proben-/Gennamen wie "1" oder "24" sollen Namen bleiben, keine Zahlen
-    out[, `:=`(Well = as.character(Well), Sample = as.character(Sample), Gene = as.character(Gene))]
-    list(data = out, missing = character(0), error = NULL)
-  }
-
-  
-  # Single Plate read file
-  
-  readSinglePlateData <- reactive({
-
-    sep <- switch(input$Sep %||% "auto", tab = "\t", comma = ",", semicolon = ";", "auto")
-
-    req(input$dtfile)
-    f <- input$dtfile
-
-    # Check file type - bei falschem Typ abbrechen (vorher wurde trotzdem weitergelesen)
-    if (!tolower(file_ext(f$name)) %in% c("csv", "txt", "tsv")) {
-      showModal(check_filetype(failed = TRUE))
-      return(NULL)
-    }
-
-    rd <- read_plate_file(f$datapath, sep)
-
-    ##Validate Input Data File (ein unlesbarer Inhalt zählt wie "alle Spalten fehlen")
-    found <- function(role) is.null(rd$error) && !role %in% rd$missing
-    showModal(SP_validateInputFile(found("Sample"), found("Well"), found("Gene"), found("Ct")))
-
-    # --- SICHERHEITS-CHECK: ohne alle Pflichtspalten keine Auswertung ---
-    if (is.null(rd$data)) return(NULL)
-    SP_data <- rd$data
-    
-    ## generate replicate number for dataview
-    SP_data$TempRepNum <- paste(SP_data$Sample, SP_data$Gene)
-    SP_data$rp.num <- ave(SP_data$Sample, SP_data$TempRepNum, FUN = seq_along)
-    
-    # Sicherstellen, dass nur vorhandene Spalten gewählt werden
-    SP_data <- subset(SP_data, select = c(Well, Sample, Gene, Ct, rp.num)) %>%
-      filter(Well != "")
-    
-    # ## replace "," with "." for dataview
-    # CorrectCt <- SP_data$Ct
-    # CorrectCt <- gsub(",", ".", CorrectCt, ignore.case = TRUE)
-    # SP_data$Ct <- as.numeric(CorrectCt)
-    
-    SP_data$Ct <- as.numeric(gsub(",", ".", as.character(SP_data$Ct)))
-    
-    # Update Inputfield for NTC Selection with all Samplenames
-    NTCs <- unique(as.character(SP_data$Sample))
-    updateVirtualSelect("NTC_Input", choices = NTCs)
-    
-    # raw data for plots (spatial plate view; cq distribution)
-    plateView <- tryCatch({
-      SP_data %>%
-        separate(Well,
-                 into = c("text", "num"),
-                 sep = "(?<=[A-Za-z])(?=[0-9])"
-        )
-    }, error = function(e) { NULL })
-    
-    # Falls der Split fehlschlägt, stoppen wir hier, damit app nicht crasht
-    if (is.null(plateView)) return(NULL)
-    
-    return(list(data = SP_data, PV = plateView))
   })
-  
-  
-  
-  setData <- reactive({
-    req(input$dtfile)
-    info <- readSinglePlateData()
-    xx <- info$data
-    if (is.null(xx)) return(NULL)
-    
-    experimental_controls <- input$NTC_Input
-    
-    # --- Step 1: Qaulity ---
-    
-    # Prepare data
-    processed <- xx %>%
-      group_by(Sample, Gene) %>%
-      mutate(Cq_backup = Ct) %>%
-      filter(Sample != "" & Gene != "") %>%
-      filter(!Sample %in% experimental_controls)
-    
-    # --- FILTER Methods ---
-    if (input$filterMode == "auto") {
-      # AUTOMATIC MODE
-      # erst Cq-Grenzen, dann Replikat-Streuung (ein Wert außerhalb der Grenzen soll die SD nicht verfälschen)
-      processed <- processed %>%
-        mutate(Ct = remove_maxCt(Ct)) %>%
-        mutate(Ct = remove_replicates(Ct))
-      
-    } else {
-      # MANUAL MODE
-      
-      excl_idx <- excluded_rows()
-      
-      if (length(excl_idx) > 0) {
-        # Wir brauchen eine eindeutige ID pro Original-Zeile
-        xx_temp <- xx
-        xx_temp$OriginalRowID <- 1:nrow(xx_temp)
-        
-        # Gleicher Filter-Schritt wie oben für 'processed'
-        processed_temp <- xx_temp %>%
-          filter(Sample != "" & Gene != "") %>%
-          filter(!Sample %in% experimental_controls)
-        
-        # Identifiziere welche dieser Zeilen ausgeschlossen werden sollen
-        rows_to_na <- processed_temp$OriginalRowID %in% excl_idx
-        
-        # Setze Ct auf NA für diese Zeilen
-        processed$Ct[rows_to_na] <- NA
-      }
+  observeEvent(input$paste_apply, {
+    text <- input$paste_text %||% ""
+    if (!nzchar(trimws(text))) {
+      notify("Nothing was pasted.", type = "warning")
+      return()
     }
-    
-    processed <- processed %>% ungroup()
-    
-    # Identifikation der Bad Replicates (Original-Namen behalten!)
-    badRep <- processed %>%
-      filter(is.na(Ct)) %>%
-      rename(Cq = Cq_backup)
-    
-    # --- Step 2: GROUPING  ---
-    grouping_active <- isTRUE(input$groupSamples) && !is.null(confirmedGrouping())
-    if (grouping_active) {
-      groups <- confirmedGrouping()
-      processed$BioSample <- as.character(processed$Sample)   # ursprüngliche (biologische) Probe merken
-      new_sample_names <- as.character(processed$Sample)
-      
-      for (g in groups) {
-        grp_name <- g$name
-        grp_samples <- g$samples
-        
-        if (!is.null(grp_name) && nzchar(grp_name) && !is.null(grp_samples)) {
-          new_sample_names[new_sample_names %in% grp_samples] <- grp_name
-        }
-      }
-      processed$Sample <- new_sample_names
-      processed <- processed %>% mutate(Sample = trimws(Sample)) %>% filter(nzchar(Sample))
-    }
-    
-    # Downstream Updates
-    Genes <- unique(processed$Gene)
-    send_if_changed("Refs", Genes, function() {
-      refs <- grep("^(ACT|UBQ|REF|RF|BACTIN|ACTIN|GAPDH|TUB|TUBULIN).*", Genes, ignore.case = TRUE)
-      selected_refs <- if (length(refs) == 0) Genes[length(Genes)] else Genes[refs]
-      updateVirtualSelect("Refs", choices = Genes, selected = selected_refs)
-    })
+    path <- tempfile("qRAT_pasted_", fileext = ".txt")
+    writeLines(enc2utf8(text), path, useBytes = TRUE)
+    removeModal()
+    set_single(data.frame(name = "pasted data.txt", datapath = path, stringsAsFactors = FALSE))
+  })
 
-    # Auswertungsdaten: bei aktiver Gruppierung geht jede biologische Probe mit dem Mittel ihrer technischen
-    # Replikate ein (qPCR.R, aggregate_biological); sonst die technischen Replikate selbst
+
+  ####
+  # Data: upload -> filtering -> grouping -> analysis objects
+  ####
+  # the reactives of this section only compute; dialogs, notifications and input updates: section "Reactions to the data"
+
+  separator <- function(choice) switch(choice %||% "auto", tab = "\t", comma = ",", semicolon = ";", "auto")
+  supported_file <- function(name) tolower(file_ext(name)) %in% supported_extensions
+
+  # replicate number per Sample/Gene (in file order) for the data view
+  add_replicate_number <- function(d) {
+    d$rp.num <- ave(d$Sample, paste(d$Sample, d$Gene), FUN = seq_along)
+    d
+  }
+
+  # Cq as number (decimal comma allowed); wells without a name are dropped
+  clean_plate_data <- function(d, cols) {
+    d <- subset(d, select = cols) %>% filter(Well != "")
+    d$Ct <- as.numeric(gsub(",", ".", as.character(d$Ct)))
+    d
+  }
+
+  # well "B12" -> row letter "B" (text) and column "12" (num) for the plate view; NULL if that fails
+  split_wells <- function(d) {
+    tryCatch(d %>% separate(Well, into = c("text", "num"), sep = "(?<=[A-Za-z])(?=[0-9])"),
+             error = function(e) NULL)
+  }
+
+  # The quality filter of a workflow (w = entry of workflow_ids in ui.R): a rule that is switched off is NULL.
+  # Wells excluded by hand are always removed in addition (filter_wells() in qPCR.R).
+  filter_settings <- function(w) {
+    list(cq_range = if (isTRUE(input[[w$use_cq]])) input[[w$max_ct]],
+         max_sd = if (isTRUE(input[[w$use_sd]])) input[[w$rep_dev]],
+         min_valid = as.integer(or_default(input[[w$min_reps]], 1)))
+  }
+  # Applies the filter to the wells (with OriginalRowID = row number in the raw data).
+  # Returns list(data = wells with Ct = NA where a well is not used and Cq_backup = value in the file,
+  #              removed = wells that are not used, with Cq and Reason,
+  #              overview = status of every group of replicates, see replicate_overview())
+  apply_filter <- function(wells, by, rules, excluded) {
+    checked <- filter_wells(wells, by = by, cq_range = rules$cq_range, max_sd = rules$max_sd,
+                            excluded = wells$OriginalRowID %in% excluded, min_valid = rules$min_valid)
+    checked$OriginalRowID <- NULL
+    data <- checked
+    data$Cq_backup <- data$Cq
+    data[c("Cq", "Reason", "sd_above_limit")] <- NULL
+    removed <- checked[!is.na(checked$Reason), , drop = FALSE]
+    removed$sd_above_limit <- NULL
+    list(data = dplyr::as_tibble(data), removed = dplyr::as_tibble(removed), overview = replicate_overview(checked, by))
+  }
+
+
+
+  # Efficiency correction only if an efficiency other than 100 % was entered for a gene of the data
+  # (dialog "Primer Efficiencies"); otherwise data and the upper Cq limit of 40 pass through unchanged.
+  efficiency_corrected <- function(data, efficiency_percent) {
+    eff <- efficiency_percent[names(efficiency_percent) %in% as.character(data$Gene)]
+    if (length(eff) == 0) return(list(data = data, na.value = 40))
+    list(data = apply_efficiency(data, eff), na.value = Inf)
+  }
+
+  # --- Single plate ---
+
+  # the uploaded file as read: list(type_ok, read = result of read_plate_file() or NULL)
+  singlePlateUpload <- reactive({
+    req(single_file())
+    f <- single_file()
+    if (!supported_file(f$name)) return(list(type_ok = FALSE, read = NULL))
+    list(type_ok = TRUE, read = read_plate_file(f$datapath, separator(input$Sep), mapping_for_file(single_mapping(), 1)))
+  })
+
+  # raw data of the plate: list(data = one row per well, PV = same with the well split for the plate view);
+  # NULL if the file type is wrong, a required column is missing or the wells cannot be read
+  readSinglePlateData <- reactive({
+    up <- safely(singlePlateUpload())
+    req(up)
+    if (is.null(up$read) || is.null(up$read$data)) return(NULL)
+    SP_data <- clean_plate_data(add_replicate_number(up$read$data), c("Well", "Sample", "Gene", "Ct", "rp.num"))
+    plateView <- split_wells(SP_data)
+    if (is.null(plateView)) return(NULL)
+    list(data = SP_data, PV = plateView)
+  })
+
+  # filtered (and grouped) data with the analysis objects
+  setData <- reactive({
+    req(single_file())
+    xx <- readSinglePlateData()$data
+    if (is.null(xx)) return(NULL)
+
+    # --- Step 1: quality ---
+    xx$OriginalRowID <- seq_len(nrow(xx))   # row number in the raw data (manual exclusions refer to it)
+    wells <- xx %>%
+      filter(Sample != "" & Gene != "") %>%
+      filter(!Sample %in% input$NTC_Input)
+    filtered <- apply_filter(wells, c("Sample", "Gene"), filter_settings(workflow_ids$single), excluded_rows())
+    processed <- filtered$data
+    badRep <- filtered$removed    # wells that are not part of the analysis, with the reason (original names)
+
+    # --- Step 2: grouping of biological replicates ---
+    grouping_active <- isTRUE(input$groupSamples) && !is.null(confirmedGrouping())
+    if (grouping_active) processed <- apply_grouping(processed, confirmedGrouping())
+
+    # with grouping every biological sample enters with the mean of its technical replicates
+    # (qPCR.R, aggregate_biological); otherwise the technical replicates themselves
     analysis <- if (grouping_active) aggregate_biological(processed) else processed
 
-    # qPCR Objekt Erstellung (direkt aus dem Speicher, keine Zwischendatei)
-    htset <- NULL; ddset <- NULL; Samples <- NULL
-    xdata <- read.qPCRtable(analysis)
-    if (!is.null(xdata)) {
-      htset <- xdata$data.ht
-      ddset <- xdata$data.ddct
-      Samples <- unique(as.character(pData(htset)$Sample))
-      send_if_changed("Mock_Comps", Samples, function() {
-        updateVirtualSelect("Mock", choices = Samples, selected = Samples[1])
-        updateVirtualSelect("Comps", choices = Samples, selected = Samples)
-      })
-    }
-    
-    return(list(
-      data = processed,        # technische Replikate (Qualitätskontrolle, Plots der Filterung)
-      analysis = analysis,     # Grundlage für dCq/ddCq und Statistik
-      data.ht = htset,
-      data.ddct = ddset, 
-      badReplicates = badRep, 
-      CompSamples = Samples
-    ))
+    corrected <- efficiency_corrected(analysis, efficiencies())
+    analysis <- corrected$data
+    xdata <- read.qPCRtable(analysis, na.value = corrected$na.value)
+    list(
+      data = processed,        # technical replicates (quality control, filter plots)
+      analysis = analysis,     # basis of dCq/ddCq and statistics (efficiency-corrected if efficiencies were entered)
+      na.value = corrected$na.value,
+      data.ht = xdata$data.ht,
+      data.ddct = xdata$data.ddct,
+      badReplicates = badRep,
+      overview = filtered$overview,
+      CompSamples = unique(as.character(pData(xdata$data.ht)$Sample)),
+      design_issues = xdata$design_issues
+    )
   })
-  
-  
-  
-  # remove samples based on max Ct value, single plates
-  remove_maxCt <- function(x, na.rm = TRUE, ...) {
-    maxCt <- input$maxCt
-    
-    y <- x
-    y[x < maxCt[1]] <- NA
-    y[x > maxCt[2]] <- NA
-    y
-  }
-  
-  
-  # remove replicates based on threshold, single plates
-  # (SD > Grenzwert: der am weitesten vom Mittelwert entfernte Wert wird entfernt, mind. 2 bleiben; qPCR.R)
-  remove_replicates <- function(x, na.rm = TRUE, ...) {
-    filter_replicates_sd(x, input$repDev)
-  }
-  
-  # remove samples based on max Ct value, multiple plates
-  remove_maxCtMulti <- function(x, na.rm = TRUE, ...) {
-    maxCt <- input$maxCtMulti
-    
-    y <- x
-    y[x < maxCt[1]] <- NA
-    y[x > maxCt[2]] <- NA
-    y
-  }
-  
-  
-  # remove replicates based on threshold, multiple plates
-  remove_replicatesMP <- function(x, na.rm = TRUE, ...) {
-    filter_replicates_sd(x, input$repDevMulti)
-  }
-  
-  
-  
-  # --- Einlese-Funktion (Multi Plate) ---
-  readMPData <- reactive({
-    req(input$plates)
-    
-    if (!MP_files_validated()) return(NULL)
-    
-    if (input$SepM == "tab") sep <- "\t"
-    if (input$SepM == "comma") sep <- ","
-    if (input$SepM == "semicolon") sep <- ";"
-    if (input$SepM == "auto") sep <- "auto"
-    
-    ff <- input$plates
-    numfiles <- nrow(ff)
+
+
+  # --- Multiple plates ---
+
+  # the uploaded files as read: list(bad_type = names of files with an unsupported type,
+  # filelist = data per plate (name = position of the file in the upload), skipped = plates left out and why)
+  multiPlateUpload <- reactive({
+    req(multi_files())
+    ff <- multi_files()
+    bad_type <- ff$name[!supported_file(ff$name)]
+    if (length(bad_type) > 0) return(list(bad_type = bad_type, filelist = list(), skipped = character(0), reads = list()))
+
+    # plates without the required columns (or unreadable ones) are left out
     filelist <- list()
-    
-    # 1. Dateityp-Check
-    for (i in 1:numfiles) {
-      ext <- tolower(tools::file_ext(ff$name[i]))
-      if (!ext %in% c("csv", "txt", "tsv")) {
-        showModal(modalDialog(
-          title = "Invalid File Type",
-          paste("File", ff$name[i], "is not a supported format (.csv, .txt, .tsv)"),
-          easyClose = TRUE
-        ))
-        return(NULL)
-      }
-    }
-    
-    # 2. Dateien einzeln einlesen; Platten ohne Pflichtspalten (oder unlesbare) werden ausgeschlossen,
-    #    statt als Platte mit lauter leeren Cq-Werten mitgerechnet zu werden
     skipped <- character(0)
-    for (i in 1:numfiles) {
-      rd <- read_plate_file(ff$datapath[i], sep)
+    reads <- list()
+    plate_names <- character(0)          # what plate 1, 2, ... is: a file, or one run of an RDML file
+    for (i in seq_len(nrow(ff))) {
+      rd <- read_plate_file(ff$datapath[i], separator(input$SepM), mapping_for_file(multi_mapping(), i))
+      reads[[i]] <- rd
       if (is.null(rd$data)) {
         reason <- if (!is.null(rd$error)) "not readable" else paste("missing column(s):", paste(sub("^Ct$", "Cq", rd$missing), collapse = ", "))
         skipped <- c(skipped, paste0(ff$name[i], " (", reason, ")"))
+        plate_names <- c(plate_names, ff$name[i])              # a skipped file keeps its plate number
       } else {
-        filelist[[as.character(i)]] <- rd$data   # Plattennummer = Position der Datei im Upload
-      }
-    }
-    send_if_changed("MP_skipped", skipped, function() {
-      if (length(skipped) > 0) {
-        showNotification(tagList(tags$b("Plate(s) excluded from the analysis:"), tags$br(), paste(skipped, collapse = "; ")),
-                         type = "error", duration = 20)
-      }
-    })
-    if (length(filelist) == 0) return(NULL)
-
-    # 3. Datenverarbeitung
-    multiplePlates <- rbindlist(filelist, use.names = TRUE, fill = TRUE, idcol = "PlateNumber")
-    multiplePlates$PlateNumber <- as.integer(multiplePlates$PlateNumber)
-    
-    # Replikate-Nummer generieren
-    multiplePlates$TempRepNum <- paste(multiplePlates$Sample, multiplePlates$Gene)
-    multiplePlates$rp.num <- ave(multiplePlates$Sample, multiplePlates$TempRepNum, FUN = seq_along)
-    
-    multiplePlates <- subset(multiplePlates, select = c(PlateNumber, Well, Sample, Gene, Ct, rp.num)) %>%
-      filter(Well != "")
-    
-    # Cq-Werte bereinigen
-    multiplePlates$Ct <- as.numeric(gsub(",", ".", as.character(multiplePlates$Ct)))
-    
-    # Update der UI-Elemente
-    ChosenPlate <- unique(as.character(multiplePlates$PlateNumber))
-    updateVirtualSelect("PlateSelect", choices = ChosenPlate, selected = ChosenPlate[1])
-    
-    # Daten für Plate-View vorbereiten
-    MultiplePlatesView <- tryCatch({
-      multiplePlates %>%
-        separate(Well,
-                 into = c("text", "num"),
-                 sep = "(?<=[A-Za-z])(?=[0-9])"
-        )
-    }, error = function(e) { NULL }) # Falls Split scheitert, View auf NULL setzen
-    
-    # Falls View NULL ist (wegen falschem Separator), bricht die Funktion hier sicher ab
-    if (is.null(MultiplePlatesView)) return(NULL)
-    
-    # Update NTC Auswahl
-    MP_NTCs <- sort(unique(as.character(multiplePlates$Sample)))
-    updateVirtualSelect("NTC_Input_MP", choices = MP_NTCs)
-    
-    return(list(
-      data = multiplePlates, 
-      MPV = MultiplePlatesView, 
-      all_raw_list = filelist
-    ))
-  })
-  
-  
-  
-  # --- 4. Haupt-Datenverarbeitung (Multi Plate) ---
-  multiData <- reactive({
-    req(input$plates)
-    info <- readMPData()
-    multiplePlates <- info$data
-    if (is.null(multiplePlates)) return(NULL)
-    
-    # --- SCHRITT 1: FILTERING & QUALITY ---
-    
-    # Vorbereitung: ID für manuelles Filtern
-    # Wir nutzen eine temporäre Kopie, um die Zeilennummern (OriginalRowID) zu tracken
-    temp_df <- multiplePlates
-    temp_df$OriginalRowID <- 1:nrow(temp_df)
-    
-    correctRep <- temp_df %>%
-      group_by(PlateNumber, Sample, Gene) %>%
-      mutate(Cq_backup = Ct) %>%
-      filter(Sample != "" & Gene != "") %>%
-      filter(!Sample %in% input$NTC_Input_MP)
-    
-    # --- FILTER Methods---
-    if (input$filterModeMP == "auto") {
-      # AUTOMATIC MODE
-      correctRep <- correctRep %>%
-        mutate(Ct = remove_maxCtMulti(Ct)) %>%
-        mutate(Ct = remove_replicatesMP(Ct))
-      
-    } else {
-      # MANUAL MODE
-      excl_idx <- excluded_rows_MP()
-      
-      if (length(excl_idx) > 0) {
-        # Identifiziere Zeilen basierend auf der Original-ID
-        rows_to_na <- correctRep$OriginalRowID %in% excl_idx
-        
-        # Setze Ct auf NA
-        correctRep$Ct[rows_to_na] <- NA
-      }
-    }
-    
-    correctRep <- correctRep %>% ungroup()
-    
-    # Bad Replicates definieren (wo Ct NA ist)
-    badRep <- correctRep %>% 
-      filter(is.na(Ct)) %>% 
-      rename(Cq = Cq_backup)
-    
-    # --- SCHRITT 2: SAMPLE GROUPING ---
-    if (isTRUE(input$groupSamplesMulti) && !is.null(confirmedGroupingMulti())) {
-      groups <- confirmedGroupingMulti()
-      correctRep$BioSample <- as.character(correctRep$Sample)   # ursprüngliche (biologische) Probe merken
-      new_names <- as.character(correctRep$Sample)
-      
-      for (g in groups) {
-        grp_name <- g$name
-        grp_samples <- g$samples
-        if (!is.null(grp_name) && !is.null(grp_samples)) {
-          new_names[new_names %in% grp_samples] <- grp_name
+        several <- length(rd$plates) > 1
+        plates <- if (several) rd$plates else list(rd$data)
+        labels <- if (several) paste0(ff$name[i], " [", names(rd$plates), "]") else ff$name[i]
+        for (j in seq_along(plates)) {
+          plate_names <- c(plate_names, labels[j])
+          filelist[[as.character(length(plate_names))]] <- plates[[j]]
         }
       }
-      correctRep$Sample <- new_names
     }
-    
-    # Update IPC Selection
-    SamplesWithIPCs <- sort(unique(as.character(correctRep$Sample)))
-    # isolate(): a change of the IPC selection must not re-run the whole filtering step
-    send_if_changed("IPC", SamplesWithIPCs, function() {
-      updateVirtualSelect("IPC", choices = SamplesWithIPCs, selected = isolate(input$IPC))
-    })
-    
-    # Spalte OriginalRowID entfernen, falls sie später stört
-    correctRep$OriginalRowID <- NULL
-    
-    return(list(data = correctRep, badReplicates = badRep))
+    # reads: result of read_plate_file() per file, in upload order
+    list(bad_type = character(0), filelist = filelist, skipped = skipped, reads = reads, plate_names = plate_names)
   })
-  
-  # --- multiData 1b: Trennung der IPCs von den Haupt-Proben (unkalibrierte Cq-Werte) ---
+
+  # raw data of all plates: list(data, MPV = with the well split for the plate view, all_raw_list)
+  readMPData <- reactive({
+    up <- multiPlateUpload()
+    if (is.null(up) || length(up$filelist) == 0) return(NULL)
+
+    multiplePlates <- rbindlist(up$filelist, use.names = TRUE, fill = TRUE, idcol = "PlateNumber")
+    multiplePlates$PlateNumber <- as.integer(multiplePlates$PlateNumber)
+    multiplePlates <- clean_plate_data(add_replicate_number(multiplePlates),
+                                       c("PlateNumber", "Well", "Sample", "Gene", "Ct", "rp.num"))
+    MultiplePlatesView <- split_wells(multiplePlates)
+    if (is.null(MultiplePlatesView)) return(NULL)
+    list(data = multiplePlates, MPV = MultiplePlatesView, all_raw_list = up$filelist)
+  })
+
+  # filtered (and grouped) data of all plates, including the inter-plate calibrator
+  multiData <- reactive({
+    req(multi_files())
+    multiplePlates <- readMPData()$data
+    if (is.null(multiplePlates)) return(NULL)
+
+    multiplePlates$OriginalRowID <- seq_len(nrow(multiplePlates))
+    wells <- multiplePlates %>%
+      filter(Sample != "" & Gene != "") %>%
+      filter(!Sample %in% input$NTC_Input_MP)
+    # the technical replicates of a sample are compared within a plate
+    filtered <- apply_filter(wells, c("PlateNumber", "Sample", "Gene"), filter_settings(workflow_ids$multi), excluded_rows_MP())
+    correctRep <- filtered$data
+    badRep <- filtered$removed
+
+    if (isTRUE(input$groupSamplesMulti) && !is.null(confirmedGroupingMulti())) {
+      correctRep <- apply_grouping(correctRep, confirmedGroupingMulti())
+    }
+    list(data = correctRep, badReplicates = badRep, overview = filtered$overview)
+  })
+
+  # the same without the inter-plate calibrator sample (uncalibrated Cq values)
   multiDataNoIPCs <- reactive({
-    req(input$plates)
-
-    info <- multiData()
-    if (is.null(info)) return(NULL)
-
-    info2 <- info$data
+    req(multi_files())
+    info2 <- multiData()$data
     if (is.null(info2)) return(NULL)
-
-    # Falls IPC Kalibrierung aktiv ist, IPC Probe aus dem dCt/ddCt Datensatz entfernen
     if (isTRUE(input$Id027)) {
       req(input$IPC)
-      ipcs <- input$IPC
-      info2 <- info2[!(info2$Sample %in% ipcs), ]
+      info2 <- info2[!(info2$Sample %in% input$IPC), ]
     }
-
     info2
   })
 
-  # --- multiData 2: qPCR-Objekte für dCq/ddCq und limma ---
+  # analysis objects for dCq/ddCq and limma
   multiData2 <- reactive({
     info2 <- multiDataNoIPCs()
     if (is.null(info2)) return(NULL)
 
-    # Bei aktiver IPC-Kalibrierung werden die kalibrierten Cq-Werte ausgewertet
+    # with inter-plate calibration the calibrated Cq values are analysed
     calibrated <- if (isTRUE(input$Id027)) interPlateCalibration() else info2
-    # bei aktiver Gruppierung zählt jede biologische Probe einmal (Mittel ihrer technischen Replikate, über alle Platten)
+    # with grouping every biological sample counts once (mean of its technical replicates, over all plates)
     analysis_data <- if ("BioSample" %in% names(calibrated)) aggregate_biological(calibrated) else calibrated
 
-    # Gene einlesen und Housekeeper vorschlagen
-    Genes <- unique(info2$Gene)
-    send_if_changed("RefsM", Genes, function() {
-      refs <- grep("^(ACT|UBQ|REF|RF|BACTIN|ACTIN|GAPDH|TUB|TUBULIN).*", Genes, ignore.case = TRUE)
-      selected_refs <- if (length(refs) == 0) Genes[length(Genes)] else Genes[refs]
-      updateVirtualSelect("RefsM", choices = Genes, selected = selected_refs)
-    })
-
-    # Konvertierung in das interne qPCR-Format (direkt aus dem Speicher, keine Zwischendatei)
-    htset <- NULL; ddset <- NULL; Samples <- NULL
-    xdata <- read.qPCRtableMulti(analysis_data)
-
-    if (!is.null(xdata)) {
-      htset <- xdata$data.ht
-      ddset <- xdata$data.ddct
-      Samples <- unique(as.character(pData(htset)$Sample))
-
-      send_if_changed("MockM_CompsM", Samples, function() {
-        updateVirtualSelect("MockM", choices = Samples, selected = Samples[1])
-        updateVirtualSelect("CompsM", choices = Samples, selected = Samples)
-      })
-    }
-    
-    return(list(
+    corrected <- efficiency_corrected(analysis_data, efficienciesMulti())
+    analysis_data <- corrected$data
+    xdata <- read.qPCRtableMulti(analysis_data, na.value = corrected$na.value)
+    list(
       SamplesNoIPCs = info2,
-      SamplesCalibrated = calibrated,   # je Well (mit Plattennummer), z. B. für den Reference Finder
+      SamplesCalibrated = calibrated,   # per well (with plate number), e.g. for the reference finder
       SamplesAnalysed = analysis_data,
+      na.value = corrected$na.value,
       xdata = xdata,
-      data.ht = htset, 
-      data.ddct = ddset, 
-      CompSamples = Samples
-    ))
+      data.ht = xdata$data.ht,
+      data.ddct = xdata$data.ddct,
+      CompSamples = unique(as.character(pData(xdata$data.ht)$Sample))
+    )
   })
-  
-  
-  
-  
-  # UI-Auswahl der p-Wert-Korrektur ("BH", "Holm", "Bonferroni") auf die limma-Methodennamen abbilden.
-  # Ohne Auswahl gilt BH (erster Eintrag im Dropdown).
-  limma_adjust_method <- function(choice) {
-    if (identical(choice, "Holm")) {
-      "holm"
-    } else if (identical(choice, "Bonferroni")) {
-      "bonferroni"
-    } else {
-      "BH"
-    }
-  }
 
-  ## HTqPCR Single Plate
+
+  ####
+  # Statistics (limma) and dCq/ddCq tables
+  ####
+
   resultHTqPCR <- reactive({
     info <- setData()
-
-    if (is.null(info)) {
-      return(NULL)
-    }
-
-    # "dCq" ist die einzige Option für input$limma_input
-    dataset <- info$data.ht
-
-    refs <- input$Refs
-    multiComps <- listOfCompsMultiple()
-
-    if (input$compType == "Single Comparison") {
-      comp.type <- 1
-      comps <- input$Comps
-    } else {
-      comp.type <- 2
-      comps <- multiComps
-    }
-
-    adjustMethod <- limma_adjust_method(input$adjustMethod)
-
-    res <- calHTqPCR(dataset, refs, comps, comp.type, adjustMethod)
-    return(res)
+    if (is.null(info)) return(NULL)
+    if (length(input$Refs) == 0) return(NULL)
+    limma_results(quantify(info$analysis, input$Refs, info$na.value), input$compType, input$Comps, listOfCompsMultiple(), input$adjustMethod,
+                  test = input$statTest, matched = input$matchedSamples)
   })
-  
-  ## HTqPCR Multiple Plates
   resultHTqPCRMulti <- reactive({
     info <- multiData2()
-    if (is.null(info)) {
-      return(NULL)
-    }
-    
-    # "dCq" ist die einzige Option für input$limma_inputMulti
-    dataset <- info$data.ht
+    if (is.null(info)) return(NULL)
+    if (length(input$RefsM) == 0) return(NULL)
+    limma_results(quantify(info$SamplesAnalysed, input$RefsM, info$na.value), input$compTypeM, input$CompsM, listOfCompsMultipleM(), input$adjustMethodMulti,
+                  test = input$statTestMulti, matched = input$matchedSamplesMulti)
+  })
 
-    refs <- input$RefsM
-    multiComps <- listOfCompsMultipleM()
-    
-    if (input$compTypeM == "Single Comparison") {
-      comp.type <- 1
-      comps <- input$CompsM
-    } else {
-      comp.type <- 2
-      comps <- multiComps
-    }
-    
-    adjustMethod <- limma_adjust_method(input$adjustMethodMulti)
-    
-    res <- calHTqPCR(dataset, refs, comps, comp.type, adjustMethod)
-    return(res)
+  calLimma <- reactive(limma_table(resultHTqPCR()))
+  calLimmaMulti <- reactive(limma_table(resultHTqPCRMulti()))
+
+  # global test over all samples (three or more), with the test chosen for the comparisons
+  globalTest <- reactive({
+    info <- setData()
+    if (is.null(info) || length(input$Refs) == 0) return(NULL)
+    global_test(quantify(info$analysis, input$Refs, info$na.value)$units, or_default(input$statTest, "limma"), limma_adjust_method(input$adjustMethod))
   })
-  
-  ## Limma (HTqPCR) Single Plate
-  calLimma <- reactive({
-    info <- resultHTqPCR()
-    if (is.null(info)) {
-      return(NULL)
-    }
-    if (is.null(info$result)) {
-      return(NULL)
-    }
-    cts <- info$contrast
-    cns <- names(cts)
-    df <- info$df
-    ## data.frame(cns)
-    res <- NULL
-    for (i in 1:length(cts)) {
-      aa <- info$result[[i]]
-      aa$Label <- rep(cns[i], nrow(aa))
-      aa <- aa[, c("Label", "genes", "FC", "t.test", "p.value", "adj.p.value")]
-      res <- rbind(res, aa)
-    }
-    res <- res[order(res$Label, res$genes), ]
-    res[!res$genes %in% input$Refs, ]
+  globalTestMulti <- reactive({
+    info <- multiData2()
+    if (is.null(info) || length(input$RefsM) == 0) return(NULL)
+    global_test(quantify(info$SamplesAnalysed, input$RefsM, info$na.value)$units, or_default(input$statTestMulti, "limma"), limma_adjust_method(input$adjustMethodMulti))
   })
-  
-  ## Limma (HTqPCR) Multiple Plates
-  calLimmaMulti <- reactive({
-    info <- resultHTqPCRMulti()
-    if (is.null(info)) {
-      return(NULL)
-    }
-    if (is.null(info$result)) {
-      return(NULL)
-    }
-    cts <- info$contrast
-    cns <- names(cts)
-    ## data.frame(cns)
-    res <- NULL
-    for (i in 1:length(cts)) {
-      aa <- info$result[[i]]
-      aa$Label <- rep(cns[i], nrow(aa))
-      aa <- aa[, c("Label", "genes", "FC", "t.test", "p.value", "adj.p.value")]
-      res <- rbind(res, aa)
-    }
-    res <- res[order(res$Label, res$genes), ]
-    res[!res$genes %in% input$RefsM, ]
-  })
-  
-  
-  
-  
-  ## ddCt
-  # Anzahl gültiger Cq-Replikate des Zielgens je Sample/Gene (gleiche Regel wie read.qPCRtable: Cq > 40 gilt als NA)
-  add_replicate_n <- function(result, data, na.value = 40) {
-    counts <- data %>% filter(!is.na(Ct), Ct <= na.value) %>% count(Sample, Gene)
-    key <- function(s, g) paste(as.character(s), as.character(g), sep = "\r")
-    n <- counts$n[match(key(result$Sample, result$Gene), key(counts$Sample, counts$Gene))]
-    result$n <- ifelse(is.na(n), 0L, n)
-    result
+
+  # ddCq needs a calibrator among the current samples and a reference gene; empty result otherwise
+  valid_choice <- function(mock, refs, samples) {
+    length(mock) == 1 && isTRUE(mock %in% samples) && length(refs) > 0
   }
 
-  # Hinweis auf Werte ohne SD (Ziel- oder Referenzgen mit < 2 gültigen Replikaten). Früher wurden diese
-  # Zeilen stillschweigend entfernt; jetzt bleiben sie ohne Fehlerbalken in Tabelle und Plot.
-  notify_missing_sd <- function(key, expr.abs, expr.rel) {
-    missing <- unique(c(
-      paste(expr.abs$Sample, expr.abs$Gene, sep = " / ")[is.na(expr.abs$dCt.sd)],
-      paste(expr.rel$Sample, expr.rel$Gene, sep = " / ")[is.na(expr.rel$ddCt.sd)]
-    ))
-    send_if_changed(key, missing, function() {
-      if (length(missing) > 0) {
-        shown <- if (length(missing) > 10) c(head(missing, 10), "...") else missing
-        showNotification(
-          tagList(
-            tags$b(paste0("No standard deviation for ", length(missing), " sample/gene combination(s):")),
-            tags$br(), paste(shown, collapse = ", "), tags$br(),
-            "The target or reference gene has fewer than 2 valid replicates. These values are shown without error bars."
-          ),
-          type = "warning", duration = 20
-        )
-      }
-    })
-  }
-
+  # list(relative, absolute, units_abs, units_rel, basis) - see ddct_tables() in quantification.R
   resultDdct <- reactive({
     info <- setData()
-    if (is.null(info)) {
-      return(NULL)
-    }
-    ddct.raw <- info$data.ddct
-    if (is.null(ddct.raw)) {
-      return(NULL)
-    }
-    mock <- input$Mock
-    refs <- input$Refs
-    
-    result.dd <- ddCtExpression(ddct.raw, calibrationSample = mock, housekeepingGene = refs)
-    result.dd <- elist(result.dd)
-    
-    expr.rel <- result.dd[, c("Sample", "Detector", "exprs", "level.err", "ddCt", "ddCt.error")]
-    colnames(expr.rel) <- c("Sample", "Gene", "FC", "FC.sd", "ddCt", "ddCt.sd")
-    expr.rel <- expr.rel[!expr.rel$Gene %in% refs, ] %>%
-      filter(Sample != "") %>%
-      filter(Gene != "") %>%
-      filter(!is.na(FC)) # Zeilen ohne SD (n < 2) bleiben erhalten
-    
-    expr.abs <- result.dd[, c("Sample", "Detector", "dCt", "dCt.error")] %>%
-      mutate(dCt2 = dCt, dCt3 = dCt, dCt.error2 = dCt.error) # duplicate dCt results column, for transforming one of the duplicates into expressions
-    colnames(expr.abs) <- c("Sample", "Gene", "dCt", "dCt.sd", "-dCq", "expr", "expr.sd")
-    aa <- expr.abs$expr
-    bb <- expr.abs$expr.sd
-    expr.abs$expr <- 2^(-aa) #* 1000
-    expr.abs$expr.sd <- abs(expr.abs$expr - 2^(-(aa + bb))) #* 1000)
-    expr.abs <- expr.abs[!expr.abs$Gene %in% refs, ] %>%
-      filter(Sample != "") %>%
-      filter(Gene != "") %>%
-      filter(!is.na(expr)) # Zeilen ohne SD (n < 2) bleiben erhalten
-    expr.abs$"-dCq" <- expr.abs$"-dCq" * -1
-
-    # Spalte n: gültige Replikate des Zielgens (Basis für SEM und Hinweis bei fehlender SD)
-    expr.abs <- add_replicate_n(expr.abs, info$analysis)
-    expr.rel <- add_replicate_n(expr.rel, info$analysis)
-    notify_missing_sd("missing_sd_single", expr.abs, expr.rel)
-
-    SamplesdCt <- unique(as.character(expr.abs$Sample))
-    SamplesddCt <- unique(as.character(expr.rel$Sample))
-    GenesdCt <- unique(as.character(expr.abs$Gene))
-    GenesddCt <- unique(as.character(expr.rel$Gene))
-    
-    # Update Inputfields (Plot Settings and Input Settings) - only when the lists change,
-    # so user selections and the custom sample order survive a change of Refs/Mock
-    send_if_changed("SamplePicker", SamplesdCt, function() {
-      updateVirtualSelect("SamplePicker", choices = SamplesdCt, selected = SamplesdCt)
-      updateOrderInput(session, "x_order", items = SamplesdCt)
-    })
-    send_if_changed("SamplePickerDDCt", SamplesddCt, function() {
-      updateVirtualSelect("SamplePickerDDCt", choices = SamplesddCt, selected = SamplesddCt)
-      updateOrderInput(session, "x_orderDDCt", items = SamplesddCt)
-    })
-    send_if_changed("GenePicker", GenesdCt, function() {
-      updateVirtualSelect("GenePicker", choices = GenesdCt, selected = GenesdCt)
-    })
-    send_if_changed("GenePickerDDCt", GenesddCt, function() {
-      updateVirtualSelect("GenePickerDDCt", choices = GenesddCt, selected = GenesddCt)
-    })
-
-    # The former ddCt -> "ddCtsingle.csv" -> qPCRset round trip (stat_set) was never used; removed
-    list(relative = expr.rel, absolute = expr.abs)
+    if (is.null(info) || is.null(info$data.ddct)) return(NULL)
+    if (!valid_choice(input$Mock, input$Refs, info$CompSamples)) return(NULL)
+    tabs <- ddct_tables(info$data.ddct, input$Mock, input$Refs, info$analysis, info$na.value)
+    list(relative = tabs$relative, absolute = tabs$absolute, units_abs = tabs$units_abs, units_rel = tabs$units_rel, basis = tabs$basis)
   })
-  
-  
-  
-  
-  ## ddCt MultiPlate
+
+  # list(multiRelative, multiAbsolute, elist); n counts the valid replicates over all plates
+  # (with inter-plate calibration: of the calibrated data)
   resultDdctMulti <- reactive({
-    req(input$plates)
-    
+    req(multi_files())
     info <- multiData2()
-    if (is.null(info)) {
-      return(NULL)
-    }
-    ddct.raw <- info$data.ddct
-    if (is.null(ddct.raw)) {
-      return(NULL)
-    }
-    mock <- input$MockM
-    refs <- input$RefsM
-    
-    
-    result.dd <- ddCtExpression(ddct.raw, calibrationSample = mock, housekeepingGene = refs)
-    result.dd <- elist(result.dd)
-    resultElist <- result.dd
-    expr.rel <- result.dd[, c("Sample", "Detector", "exprs", "level.err", "ddCt", "ddCt.error")]
-    colnames(expr.rel) <- c("Sample", "Gene", "FC", "FC.sd", "ddCt", "ddCt.sd")
-    
-    expr.rel <- expr.rel[!expr.rel$Gene %in% refs, ] %>%
-      filter(Sample != "") %>%
-      filter(Gene != "") %>%
-      filter(!is.na(FC)) # Zeilen ohne SD (n < 2) bleiben erhalten
-    
-    expr.abs <- result.dd[, c("Sample", "Detector", "dCt", "dCt.error")] %>%
-      mutate(dCt2 = dCt, dCt3 = dCt, dCt.error2 = dCt.error) # duplicate dCt results column, for transforming one of the duplicates into expressions
-    colnames(expr.abs) <- c("Sample", "Gene", "dCt", "dCt.sd", "-dCq", "expr", "expr.sd")
-    aa <- expr.abs$expr
-    bb <- expr.abs$expr.sd
-    expr.abs$expr <- 2^(-aa) #* 1000
-    expr.abs$expr.sd <- abs(expr.abs$expr - 2^(-(aa + bb))) #* 1000)
-    
-    expr.abs <- expr.abs[!expr.abs$Gene %in% refs, ] %>%
-      filter(Sample != "") %>%
-      filter(Gene != "") %>%
-      filter(!is.na(expr)) # Zeilen ohne SD (n < 2) bleiben erhalten
-    
-    expr.abs$"-dCq" <- expr.abs$"-dCq" * -1
-
-    # Spalte n: gültige Replikate des Zielgens über alle Platten (bei IPC-Kalibrierung: kalibrierte Daten)
-    expr.abs <- add_replicate_n(expr.abs, info$SamplesAnalysed)
-    expr.rel <- add_replicate_n(expr.rel, info$SamplesAnalysed)
-    notify_missing_sd("missing_sd_multi", expr.abs, expr.rel)
-
-    SamplesdCtMulti <- unique(as.character(expr.abs$Sample))
-    SamplesddCtMulti <- unique(as.character(expr.rel$Sample))
-    
-    GenesdCtMulti <- unique(as.character(expr.abs$Gene))
-    GenesddCtMulti <- unique(as.character(expr.rel$Gene))
-    
-    # Update Inputfields (Plot Settings and Input Settings) - only when the lists change
-    send_if_changed("SamplePickerMulti", SamplesdCtMulti, function() {
-      updateVirtualSelect("SamplePickerMulti", choices = SamplesdCtMulti, selected = SamplesdCtMulti)
-      updateOrderInput(session, "x_orderMulti", items = SamplesdCtMulti)
-    })
-    send_if_changed("SamplePickerDDCtMulti", SamplesddCtMulti, function() {
-      updateVirtualSelect("SamplePickerDDCtMulti", choices = SamplesddCtMulti, selected = SamplesddCtMulti)
-      updateOrderInput(session, "x_orderDDCtMulti", items = SamplesddCtMulti)
-    })
-    send_if_changed("GenePickerMulti", GenesdCtMulti, function() {
-      updateVirtualSelect("GenePickerMulti", choices = GenesdCtMulti, selected = GenesdCtMulti)
-    })
-    send_if_changed("GenePickerDDCtMulti", GenesddCtMulti, function() {
-      updateVirtualSelect("GenePickerDDCtMulti", choices = GenesddCtMulti, selected = GenesddCtMulti)
-    })
-    
-    ## updateRadioButtons(session, 'geneNameRel', choices=targets, selected=targets[1])
-    ## updateCheckboxGroupInput(session, 'geneNameAbs', choices=targets, selected=targets)
-    list(multiRelative = expr.rel, multiAbsolute = expr.abs, elist = resultElist)
+    if (is.null(info) || is.null(info$data.ddct)) return(NULL)
+    if (!valid_choice(input$MockM, input$RefsM, info$CompSamples)) return(NULL)
+    tabs <- ddct_tables(info$data.ddct, input$MockM, input$RefsM, info$SamplesAnalysed, info$na.value)
+    list(multiRelative = tabs$relative, multiAbsolute = tabs$absolute, units_abs = tabs$units_abs, units_rel = tabs$units_rel,
+         basis = tabs$basis, elist = tabs$elist)
   })
-  
-  
-  
+
+
+  ####
+  # Inter-plate calibration
+  ####
+
   
   extractIPCs <- reactive({
     req(input$Id027, input$IPC)
@@ -1066,24 +368,14 @@ server <- function(input, output, session) {
     info2 <- info$data
     ipcs <- input$IPC
     
-    # 1. IPCs extrahieren
+    # 1. extract the IPCs
     extractedIPCs <- info2[info2$Sample %in% ipcs, ]
     extractedIPCs <- na.omit(extractedIPCs)
     req(nrow(extractedIPCs) > 0)
     
-    # 2. Globalen Mittelwert aller IPCs berechnen (arithmetisch, da Ct log ist)
-    # Das arithmetische Mittel von log-Werten entspricht dem geom. Mittel der Rohwerte.
+    # 2. offset of every plate (gene by gene, see ipc_offsets() in analysis.R)
     global_ipc_mean <- mean(extractedIPCs$Ct, na.rm = TRUE)
-    
-    # 3. Kalibrierungs-Faktoren berechnen
-    # Wir berechnen pro Platte: Wie weit weicht der IPC-Schnitt vom globalen Schnitt ab?
-    CalibrationFactors <- extractedIPCs %>%
-      group_by(PlateNumber) %>%
-      summarize(
-        Plate_IPC_Mean = mean(Ct, na.rm = TRUE),
-        # Der 'Shift' oder 'Mean' Offset:
-        Mean = Plate_IPC_Mean - global_ipc_mean 
-      )
+    CalibrationFactors <- ipc_offsets(extractedIPCs)
     
     return(list(
       extrIPCs = extractedIPCs, 
@@ -1096,112 +388,276 @@ server <- function(input, output, session) {
   
   
   
+  # Cq values after inter-plate calibration (uncalibrated data if the calibration is switched off)
   interPlateCalibration <- reactive({
-    # basiert auf den unkalibrierten Daten (nicht auf multiData2, das selbst die kalibrierten Werte nutzt)
+    # based on the uncalibrated data (not on multiData2, which itself uses the calibrated values)
     x <- multiDataNoIPCs()
     req(x)
-
-    if (isTRUE(input$Id027)) {
-      calF <- extractIPCs()
-      req(calF$CalibrationFactors)
-
-      # Platten ohne IPC-Werte erhalten keinen Kalibrierungsfaktor -> Cq wird dort NA
-      missing_plates <- setdiff(unique(x$PlateNumber), calF$CalibrationFactors$PlateNumber)
-      send_if_changed("IPC_missing_plates", missing_plates, function() {
-        if (length(missing_plates) > 0) {
-          showNotification(
-            paste0("No IPC values found on plate(s) ", paste(missing_plates, collapse = ", "),
-                   ": these plates cannot be calibrated, their Cq values are set to NA."),
-            type = "warning", duration = 15
-          )
-        }
-      })
-
-      x %>%
-        left_join(calF$CalibrationFactors, by = "PlateNumber") %>%
-        # Korrektur: Ct_neu = Ct_alt - Offset
-        mutate(Ct = Ct - Mean) %>% 
-        select(-Mean, -Plate_IPC_Mean)
-    } else {
-      return(x)
-    }
+    if (!isTRUE(input$Id027)) return(x)
+    calF <- extractIPCs()
+    req(calF$CalibrationFactors)
+    # corrected Cq = Cq - offset of the plate; plates without IPC values have no offset -> NA
+    x %>%
+      left_join(calF$CalibrationFactors, by = "PlateNumber") %>%
+      mutate(Ct = Ct - Mean) %>%
+      select(-Mean, -Plate_IPC_Mean, -Genes)
   })
-  
-  
-  # Daten für den Vergleich
+
+  # calibrated and uncalibrated data with the helper column Sample_Gene for the comparison plot
   interPlateCalibration_Plot <- reactive({
     calibrated_df <- interPlateCalibration()
     req(calibrated_df)
-    
     noncalibrated_df <- multiDataNoIPCs()
     req(noncalibrated_df)
-    
-    # Hilfsspalte für die Auswahl erstellen
-    cal <- calibrated_df %>% unite("Sample_Gene", Sample:Gene, remove = FALSE)
-    non <- noncalibrated_df %>% unite("Sample_Gene", Sample:Gene, remove = FALSE)
-    
-    return(list(calibrated = cal, noncalibrated = non))
+    list(calibrated = calibrated_df %>% unite("Sample_Gene", Sample:Gene, remove = FALSE),
+         noncalibrated = noncalibrated_df %>% unite("Sample_Gene", Sample:Gene, remove = FALSE))
   })
-  
-  # Separater Observer für das Update des Dropdowns
+
+
+  ####
+  # Reactions to the data: dialogs, notifications and the choices of the input widgets
+  ####
+  # Every observer reads the reactives through safely(): an error in the data must not end the session.
+
+  # after an upload: a short confirmation if the file was read; a dialog if columns must be assigned or the file cannot be used
+  import_note <- function(text) notify(text, type = "message", duration = 8, id = "import_note")
+  observe({
+    up <- safely(singlePlateUpload())
+    req(up)
+    name <- isolate(single_file())$name
+    if (!up$type_ok) {
+      showModal(check_filetype())
+    } else if (!is.null(up$read$error)) {
+      showModal(upload_error_dialog(tagList(tags$b(name), ": ", up$read$error)))
+    } else if (is.null(up$read$data)) {
+      showModal(column_mapping_dialog("map_single", name, up$read))
+    } else {
+      import_note(import_summary(name, up$read))
+    }
+  })
+
+  # column assignment by hand: confirmed in the dialog, or opened from the sidebar for a file that was read
+  #   n_files: function giving the number of files of the upload (a file without gene column has one gene name per file)
+  apply_mapping <- function(id, target, n_files) {
+    observeEvent(input[[paste0(id, "_apply")]], {
+      mapping <- chosen_mapping(input, id, n_files())
+      if (is.character(mapping)) {
+        notify(mapping, type = "warning", id = "mapping_incomplete")
+        return()
+      }
+      hide_toast("mapping_incomplete")
+      removeModal()
+      target(mapping)
+    })
+  }
+  apply_mapping("map_single", single_mapping, function() 1)
+  apply_mapping("map_multi", multi_mapping, function() NROW(multi_files()))
+  observeEvent(input$assign_single, {
+    up <- safely(singlePlateUpload())
+    if (is.null(up) || is.null(up$read$raw)) {
+      notify("Upload a file first.", type = "warning")
+    } else {
+      showModal(column_mapping_dialog("map_single", single_file()$name, up$read, forced = FALSE, genes = single_mapping()$gene))
+    }
+  })
+  observeEvent(input$assign_multi, {
+    reads <- Filter(function(r) !is.null(r$raw), safely(multiPlateUpload())$reads)
+    if (length(reads) == 0) {
+      notify("Upload the files first.", type = "warning")
+    } else {
+      showModal(column_mapping_dialog("map_multi", "the first plate", reads[[1]], forced = FALSE, files = multi_files()$name,
+                                      genes = multi_mapping()$gene))
+    }
+  })
+
+  # wells that occur more than once in a file usually mean a copy-paste mistake in the plate layout
+  warn_duplicate_wells <- function(key, data, by_plate = FALSE) {
+    id <- if (by_plate) paste0("plate ", data$PlateNumber, ": ", data$Well) else data$Well
+    dup <- unique(id[duplicated(id)])
+    send_if_changed(key, dup, function() {
+      if (length(dup) > 0) {
+        shown <- if (length(dup) > 8) c(utils::head(dup, 8), "...") else dup
+        notify(
+          tagList(tags$b(paste0(length(dup), " well position(s) occur more than once: ")), paste(shown, collapse = ", "), tags$br(),
+                  "All rows are analysed, but please check the well column of the file. The plate view shows such wells on top of each other."),
+          type = "warning", duration = 20
+        )
+      }
+    })
+  }
+
+  observe({
+    info <- safely(readSinglePlateData())
+    req(info)
+    updateVirtualSelect("NTC_Input", choices = unique(as.character(info$data$Sample)))
+    warn_duplicate_wells("duplicate_wells_single", info$data)
+  })
+
+  observe({
+    info <- safely(setData())
+    req(info)
+    genes <- unique(info$data$Gene)
+    send_if_changed("Refs", genes, function() {
+      updateVirtualSelect("Refs", choices = genes, selected = restored("Refs", suggest_reference_genes(genes), genes))
+    })
+    samples <- info$CompSamples
+    send_if_changed("Mock_Comps", samples, function() {
+      updateSelectInput(session, "Mock", choices = samples, selected = restored("Mock", default_control(samples), samples))
+      updateSelectInput(session, "Comps", choices = samples, selected = restored("Comps", default_control(samples), samples))
+    })
+    issues <- info$design_issues
+    # one notice for all design problems; it stays until it is closed or the next data set has none
+    send_if_changed("design_single", issues, function() {
+      if (length(issues) > 0) {
+        notify(tagList(tags$b("Plate design: "), paste(issues, collapse = " ")), type = "error", id = "design_single")
+      } else {
+        hide_toast("design_single")
+      }
+    })
+  })
+
+  observe({
+    up <- safely(multiPlateUpload())
+    req(up)
+    if (length(up$bad_type) > 0) {
+      showModal(upload_error_dialog(paste("Not a supported format (.csv, .txt, .tsv, .xlsx, .xls, .rdml):", paste(up$bad_type, collapse = ", ")),
+                                    title = "Invalid File Type"))
+      return()
+    }
+    names <- isolate(multi_files())$name
+    usable <- vapply(up$reads, function(r) !is.null(r$data), logical(1))
+    # readable plates whose columns were not recognised: assign them by hand (one assignment for all plates)
+    unmapped <- which(vapply(up$reads, function(r) is.null(r$data) && is.null(r$error) && !is.null(r$raw), logical(1)))
+    if (all(usable)) {
+      wells <- sum(vapply(up$filelist, nrow, numeric(1)))
+      runs <- if (length(up$filelist) > length(names)) paste0(" (", length(names), " file(s); every run of an RDML file is a plate)") else ""
+      notes <- unique(unlist(lapply(up$reads, function(r) if (length(r$plates) > 1) NULL else r$note)))
+      genes <- unlist(lapply(up$reads, function(r) r$gene))        # names entered for files without gene column
+      import_note(paste0(length(up$filelist), " plates read", runs, ": ", wells, " wells.",
+                         if (length(notes)) paste0(" ", paste(notes, collapse = " ")),
+                         if (length(genes)) paste0(" ", one_gene_note(genes)),
+                         if (!all(vapply(up$reads, function(r) isTRUE(r$wells_known), logical(1))))
+                           " No well column: the plate view follows the order of the rows in the files."))
+    } else if (length(unmapped) > 0 && is.null(isolate(multi_mapping()))) {
+      showModal(column_mapping_dialog("map_multi", names[unmapped[1]], up$reads[[unmapped[1]]], files = names))
+    } else {
+      showModal(MP_validateAllFiles(lapply(seq_along(names), function(i) {
+        list(plateName = names[i], error = !is.null(up$reads[[i]]$error), errorMessage = up$reads[[i]]$error, missing = up$reads[[i]]$missing)
+      })))
+    }
+  })
+
+  observe({
+    info <- safely(readMPData())
+    req(info)
+    plates <- unique(as.character(info$data$PlateNumber))
+    updateSelectInput(session, "PlateSelect", choices = plates, selected = plates[1])
+    updateVirtualSelect("NTC_Input_MP", choices = sort(unique(as.character(info$data$Sample))))
+    warn_duplicate_wells("duplicate_wells_multi", info$data, by_plate = TRUE)
+  })
+
+  observe({
+    info <- safely(multiData())
+    req(info)
+    samples <- sort(unique(as.character(info$data$Sample)))
+    # isolate(): the user's choice of the calibrator stays when the list is sent again
+    send_if_changed("IPC", samples, function() {
+      updateSelectInput(session, "IPC", choices = c("Select..." = "", samples), selected = restored("IPC", isolate(input$IPC), samples))
+    })
+  })
+
+  observe({
+    info <- safely(multiData2())
+    req(info)
+    genes <- unique(info$SamplesNoIPCs$Gene)
+    send_if_changed("RefsM", genes, function() {
+      updateVirtualSelect("RefsM", choices = genes, selected = restored("RefsM", suggest_reference_genes(genes), genes))
+    })
+    samples <- info$CompSamples
+    send_if_changed("MockM_CompsM", samples, function() {
+      updateSelectInput(session, "MockM", choices = samples, selected = restored("MockM", default_control(samples), samples))
+      updateSelectInput(session, "CompsM", choices = samples, selected = restored("CompsM", default_control(samples), samples))
+    })
+  })
+
+  # plates without IPC values cannot be calibrated
+  observe({
+    req(isTRUE(input$Id027))
+    x <- safely(multiDataNoIPCs())
+    calF <- safely(extractIPCs())
+    req(x, calF)
+    missing_plates <- setdiff(unique(x$PlateNumber), calF$CalibrationFactors$PlateNumber)
+    send_if_changed("IPC_missing_plates", missing_plates, function() {
+      if (length(missing_plates) > 0) {
+        notify(
+          paste0("No IPC values found on plate(s) ", paste(missing_plates, collapse = ", "),
+                 ": these plates cannot be calibrated, their Cq values are set to NA."),
+          type = "warning", duration = 15
+        )
+      }
+    })
+  })
+
   observe({
     info <- safely(interPlateCalibration_Plot())
     req(info)
-    
-    choices_list <- unique(info$calibrated$Sample_Gene)
-    updateVirtualSelect("SamplePickerIPCcomparison", choices = choices_list)
+    updateVirtualSelect("SamplePickerIPCcomparison", choices = unique(info$calibrated$Sample_Gene))
   })
-  
-  
-  
-  # table options
-  table_options <- function() {
-    list(
-      dom = "Brtip",
-      # Bfrtip
-      pageLength = 10,
-      row_number = FALSE,
-      buttons =
-        list(
-          "copy", list(
-            extend = "collection",
-            buttons = c("csv", "excel", "pdf"),
-            text = "Export"
+
+  ## notice about values without SD (fewer than 2 valid replicates); the rows stay in table and plot, without error bars
+  notify_missing_sd <- function(key, expr.abs, expr.rel) {
+    missing <- unique(c(
+      paste(expr.abs$Sample, expr.abs$Gene, sep = " / ")[is.na(expr.abs$dCt.sd)],
+      paste(expr.rel$Sample, expr.rel$Gene, sep = " / ")[is.na(expr.rel$ddCt.sd)]
+    ))
+    send_if_changed(key, missing, function() {
+      if (length(missing) > 0) {
+        shown <- if (length(missing) > 10) c(head(missing, 10), "...") else missing
+        notify(
+          tagList(
+            tags$b(paste0("No standard deviation for ", length(missing), " sample/gene combination(s):")),
+            tags$br(), paste(shown, collapse = ", "), tags$br(),
+            "The target or reference gene has fewer than 2 valid replicates. These values are shown without error bars."
           ),
-          list(
-            extend = "",
-            text = "Show All",
-            action = JS(
-              "function ( e, dt, node, config ) {
-          dt.page.len(-1);
-          dt.ajax.reload();}"
-            )
-          ),
-          list(
-            extend = "",
-            text = "Show Less",
-            action = JS(
-              "function ( e, dt, node, config ) {
-          dt.page.len(10);
-          dt.ajax.reload();}"
-            )
-          )
-        ),
-      deferRender = TRUE,
-      lengthMenu = list(c(10, 20, -1), c("10", "20", "All")),
-      digits = 4,
-      editable = FALSE,
-      scroller = TRUE,
-      autoWidth = TRUE,
-      processing = FALSE,
-      lengthChange = FALSE,
-      initComplete = JS(
-        "function(settings, json) {",
-        "$(this.api().table().header()).css({'background-color': '#325D88', 'color': '#fff'});",
-        "}"
-      )
-    )
+          type = "warning", duration = 20
+        )
+      }
+    })
   }
+
+  ## sample and gene pickers (and the sample and gene order) of the plot tabs follow the result tables
+  ##   tables: c(<element of the result list> = <suffix of the plot inputs>), dCq table first
+  sync_plot_pickers <- function(result, tables, sd_key) {
+    observe({
+      info <- safely(result())
+      req(info)
+      notify_missing_sd(sd_key, info[[names(tables)[1]]], info[[names(tables)[2]]])
+      for (element in names(tables)) local({
+        sfx <- tables[[element]]
+        samples <- unique(as.character(info[[element]]$Sample))
+        genes <- unique(as.character(info[[element]]$Gene))
+        send_if_changed(paste0("SamplePicker", sfx), samples, function() {
+          updateVirtualSelect(paste0("SamplePicker", sfx), choices = samples, selected = restored(paste0("SamplePicker", sfx), samples, samples))
+          order <- restored(paste0("x_order", sfx), samples, samples)
+          updateOrderInput(session, paste0("x_order", sfx), items = if (setequal(order, samples)) order else samples)
+        })
+        send_if_changed(paste0("GenePicker", sfx), genes, function() {
+          updateVirtualSelect(paste0("GenePicker", sfx), choices = genes, selected = restored(paste0("GenePicker", sfx), genes, genes))
+          # gene order of the plot: alphabetical until the user arranges it (carry_gene_order() in plots.R)
+          order_id <- paste0("gene_order", sfx)
+          order <- restored(order_id, carry_gene_order(genes, isolate(input[[order_id]])), genes)
+          updateOrderInput(session, order_id, items = if (setequal(order, genes)) order else sort(genes))
+        })
+      })
+    })
+  }
+  sync_plot_pickers(resultDdct, c(absolute = "", relative = "DDCt"), "missing_sd_single")
+  sync_plot_pickers(resultDdctMulti, c(multiAbsolute = "Multi", multiRelative = "DDCtMulti"), "missing_sd_multi")
+
+
+
+  
+  
   
   
   ## Results Output
@@ -1211,114 +667,29 @@ server <- function(input, output, session) {
   ## Raw Data Table Single Plate Original Data
   
   
-  output$dataSinglePlate <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$dataSinglePlate <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- readSinglePlateData()
     req(info)
     
-    info$data  %>% rename(Replicate = rp.num)
+    info$data  %>% rename(Replicate = rp.num, Cq = Ct)
     
   })
   
-  # --- Plot-Bausteine für Rohdaten & Qualität (ggiraph; Single und Multi Plate nutzen dieselben Funktionen) ---
-
-  qc_theme <- function() {
-    theme_classic(base_size = 12) +
-      theme(plot.title = element_text(face = "bold", hjust = 0.5),
-            axis.text.x = element_text(angle = 45, hjust = 1),
-            legend.title = element_text(face = "bold"))
-  }
-
-  # Plate View: Heatmap der Cq-Werte je Well. data_id = Zeilennummer in den Rohdaten, damit
-  # die per Klick ausgewählten Wells direkt als manuelle Ausschlüsse übernommen werden können.
-  plate_view_plot <- function(pv, row_id, selected = character(0)) {
-    pv <- as.data.frame(pv)
-    pv$row_id <- as.character(row_id)
-    pv$col <- as.integer(pv$num)
-    pv$row_letter <- factor(pv$text, levels = rev(sort(unique(pv$text))))
-    pv$tooltip <- paste0("<b>Well ", pv$text, pv$num, "</b><br>Sample: ", pv$Sample, "<br>Gene: ", pv$Gene,
-                         "<br>Cq: ", ifelse(is.na(pv$Ct), "NA", round(pv$Ct, 2)))
-    p <- ggplot(pv, aes(x = col, y = row_letter, fill = Ct, tooltip = tooltip, data_id = row_id)) +
-      geom_tile_interactive(color = "white", linewidth = 0.6) +
-      scale_fill_distiller(palette = "RdYlBu", direction = 1, name = "Cq", na.value = "grey85") +
-      scale_x_continuous(position = "top", breaks = sort(unique(pv$col)), expand = c(0, 0)) +
-      scale_y_discrete(expand = c(0, 0)) +
-      coord_fixed() +
-      labs(x = NULL, y = NULL, title = "Plate View") +
-      theme_minimal(base_size = 14) +
-      theme(panel.grid = element_blank(), plot.title = element_text(face = "bold", hjust = 0.5),
-            axis.text = element_text(size = 12, colour = "grey20"))
-    ratio <- length(unique(pv$text)) / length(unique(pv$col))
-    qrat_girafe(p, width_svg = 6, height_svg = 6 * ratio + 1.2,
-                selection = opts_selection(type = "multiple", selected = selected,
-                                           css = "stroke:#000000;stroke-width:3px;opacity:0.55;"))
-  }
-
-  # Cq-Verteilung je Probe; Hover hebt die Kurve einer Probe hervor
-  cq_density_plot <- function(df) {
-    df <- as.data.frame(df) %>% filter(!is.na(Ct))
-    n <- length(unique(df$Sample))
-    # Set1 hat nur 9 Farben; bei mehr Proben wird interpoliert (vorher blieben diese Kurven farblos)
-    cols <- if (n <= 9) RColorBrewer::brewer.pal(max(3, n), "Set1")[seq_len(n)] else colorRampPalette(RColorBrewer::brewer.pal(9, "Set1"))(n)
-    p <- ggplot(df, aes(x = Ct, colour = Sample)) +
-      geom_density_interactive(aes(tooltip = Sample, data_id = Sample), linewidth = 0.8) +
-      geom_rug() +
-      scale_colour_manual(values = cols) +
-      labs(title = "Cq Distribution", x = "Cq", y = "Density", colour = "Samples") +
-      qc_theme() + theme(axis.text.x = element_text(angle = 0, hjust = 0.5))
-    qrat_girafe(p, width_svg = 6, height_svg = 4.5)
-  }
-
-  # Anzahl verwendeter (OK) und verworfener (unreliable) Replikate je Probe
-  replicate_status_plot <- function(bad, data) {
-    filtered <- bad %>% count(Sample)
-    unfiltered <- data %>% filter(!is.na(Ct)) %>% count(Sample)
-    together <- bind_rows(filtered, unfiltered, .id = "status") %>%
-      mutate(status = factor(ifelse(status == 1, "unreliable", "OK"), levels = c("OK", "unreliable")))
-    p <- ggplot(together, aes(x = Sample, y = n, fill = status,
-                              tooltip = paste0("<b>", Sample, "</b><br>", status, ": ", n), data_id = paste(Sample, status))) +
-      geom_col_interactive(position = position_stack(reverse = TRUE), color = "black", linewidth = 0.5) +
-      scale_fill_brewer(palette = "Paired", name = NULL) +
-      scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
-      labs(title = "filtered/unfiltered Replicates [n]", x = NULL, y = "Count") +
-      qc_theme()
-    qrat_girafe(p, width_svg = 6, height_svg = 4.5)
-  }
-
-  # Cq-Werte je Probe und Gen (Box + einzelne Replikate)
-  replicate_boxplot <- function(data) {
-    df <- as.data.frame(data) %>% filter(!is.na(Ct))
-    plate <- if ("PlateNumber" %in% names(df)) paste0("Plate ", df$PlateNumber, ", ") else ""
-    df$tooltip <- paste0("<b>", df$Sample, " / ", df$Gene, "</b><br>", plate, "Well ", df$Well, "<br>Cq: ", round(df$Ct, 2))
-    df$point_id <- paste0("pt", seq_len(nrow(df)))
-    genes <- unique(as.character(df$Gene))
-    cols <- colorRampPalette(RColorBrewer::brewer.pal(11, "Spectral"))(max(length(genes), 2))[seq_along(genes)]
-    p <- ggplot(df, aes(x = Sample, y = Ct, fill = Gene)) +
-      geom_boxplot(position = position_dodge(0.8), outlier.shape = NA, alpha = 0.6, color = "grey25") +
-      geom_point_interactive(aes(tooltip = tooltip, data_id = point_id),
-                             position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.8, seed = 1),
-                             shape = 21, size = 1.8, color = "black") +
-      scale_fill_manual(values = setNames(cols, genes)) +
-      labs(title = "Variation within Samples", x = NULL, y = "Cq", fill = "Genes") +
-      qc_theme()
-    qrat_girafe(p, width_svg = 6, height_svg = 4.5)
-  }
-
 
   ## Raw Data Table Plate Plot Spatial Original Data
 
   output$plotCtCard <- renderGirafe({
     info <- readSinglePlateData()
     req(info)
-    # im manuellen Modus sind die ausgeschlossenen Wells vorausgewählt
+    # the wells excluded by hand are preselected
     plate_view_plot(info$PV, row_id = seq_len(nrow(info$PV)), selected = as.character(excluded_rows()))
   })
 
-  # Ausgewählte Wells als manuelle Ausschlüsse übernehmen
+  # take the selected wells over as wells excluded by hand
   observeEvent(input$apply_plate_selection, {
     selected <- sort(as.integer(input$plotCtCard_selected))
     excluded_rows(selected)
-    updateRadioButtons(session, "filterMode", selected = "manual")
-    showNotification(paste(length(selected), "wells excluded (Manual Filtering)."), type = "message")
+    notify(paste(length(selected), "wells excluded by hand."), type = "message")
   })
 
   ## Raw Data Table Cq distribution Original Data
@@ -1332,17 +703,67 @@ server <- function(input, output, session) {
   
   ## Single Plate Show bad replicates Table
   
-  output$dataSinglePlateBadRep <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$dataSinglePlateBadRep <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
     info <- setData()
     req(info)
     data <- info$badReplicates %>%
-      select(Well, Sample, Gene, rp.num, Cq) %>%
+      select(Well, Sample, Gene, rp.num, Cq, Reason) %>%
       rename(Replicate = rp.num)
     
     if (is.null(info)) NULL else data
   })
   
   
+  ## Replicate overview: status of every sample/gene after the filter (heatmap and table; Single and Multi)
+  overview_table <- function(overview) {
+    overview %>%
+      mutate(Status = as.character(Status), across(c(Mean, SD), ~ round(.x, 2))) %>%
+      rename(any_of(c(Plate = "PlateNumber", "Wells measured" = "Wells", "Wells valid" = "Valid", "Mean Cq" = "Mean")))
+  }
+  replicate_overview_outputs <- function(plot_id, table_id, data) {
+    output[[plot_id]] <- renderGirafe({
+      info <- data()
+      req(info, nrow(info$overview) > 0)
+      replicate_overview_plot(info$overview)
+    })
+    output[[table_id]] <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
+      info <- data()
+      req(info)
+      overview_table(info$overview)
+    })
+  }
+  replicate_overview_outputs("SinglePlateOverviewPlot", "SinglePlateOverviewTable", setData)
+  replicate_overview_outputs("MultiplePlatesOverviewPlot", "MultiplePlatesOverviewTable", multiData)
+
+  ## Sample overview in the dCq tab: heatmap and PCA of -dCq over all samples and target genes
+  expressionSingle <- reactive({
+    info <- setData()
+    if (is.null(info) || length(input$Refs) == 0) return(NULL)
+    q <- quantify(info$analysis, input$Refs, info$na.value)
+    expression_matrix(q$units, q$basis)
+  })
+  expressionMulti <- reactive({
+    info <- multiData2()
+    if (is.null(info) || length(input$RefsM) == 0) return(NULL)
+    q <- quantify(info$SamplesAnalysed, input$RefsM, info$na.value)
+    expression_matrix(q$units, q$basis)
+  })
+  sample_overview_outputs <- function(heat_id, pca_id, note_id, data) {
+    output[[heat_id]] <- renderGirafe({
+      em <- data()
+      req(em)
+      expression_heatmap(em)
+    })
+    pca <- reactive(expression_pca(data()))
+    output[[note_id]] <- renderUI(if (!is.null(pca()$note)) div(class = "alert alert-info py-2", icon("circle-info"), pca()$note))
+    output[[pca_id]] <- renderGirafe({
+      req(pca()$scores)
+      pca_plot(pca())
+    })
+  }
+  sample_overview_outputs("expressionHeatmap", "expressionPCA", "expressionPCANote", expressionSingle)
+  sample_overview_outputs("expressionHeatmapMulti", "expressionPCAMulti", "expressionPCANoteMulti", expressionMulti)
+
   ## Single Plate Filter Plot (how many replicates are neglected per sample)
   
   output$SinglePlateFilterPlot <- renderGirafe({
@@ -1363,7 +784,7 @@ server <- function(input, output, session) {
   
   ## dCt Expression Data Table Single Plate
   
-  output$ddctAbsolute <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$ddctAbsolute <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- resultDdct()
     if (is.null(info)) {
       return(NULL)
@@ -1371,47 +792,52 @@ server <- function(input, output, session) {
     
     info$absolute %>%
       mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
-      rename(dCq = dCt, dCq.sd = dCt.sd, RQ = expr, RQ.sd = expr.sd)
+      rename(dCq = dCt, dCq.sd = dCt.sd, dCq.sem = dCt.sem, RQ = expr, RQ.sd = expr.sd, RQ.sem = expr.sem)
   })
   
 
   
-  # --- Zentrale qPCR Plot-Funktion ---
+  # --- Central qPCR plot function ---
   
-  render_qPCR_plot <- function(df, stats_df, PlotDataCol, PlotDataError, yTitle, input_type = "dCq", export_mode = FALSE) {
+  # plot_height: height of the figure in inches (decides how much room the significance labels need)
+  render_qPCR_plot <- function(df, stats_df, PlotDataCol, PlotDataError, yTitle, input_type = "dCq", export_mode = FALSE,
+                               points = NULL, plot_height = 5) {
     
-    # Hilfsfunktion für verschiedene UI-Suffixe
+    # helper for the different UI suffixes
     get_input <- function(id) {
-      # Mapping der Typen auf die UI-Suffixe
+      # mapping of the types to the UI suffixes
       suffix <- switch(input_type,
                        "dCq"      = "",
                        "ddCq"     = "DDCt",
                        "MultiAbs" = "Multi",
                        "MultiRel" = "DDCtMulti",
-                       # Suffixe, unter denen der Download-Handler die Multi-Plate-Plots exportiert
+                       # suffixes under which the download handler exports the multi-plate plots
                        "Multi"     = "Multi",
                        "DDCtMulti" = "DDCtMulti",
                        "" # Default
       )
       
-      # Suche erst mit Suffix, dann ohne
+      # look up with the suffix first, then without
       val <- input[[paste0(id, suffix)]]
       if (is.null(val)) val <- input[[id]]
       return(val)
     }
     
-    # 1. Parameter laden
-    PlotType       <- get_input("PlotType") %||% "Bar Chart"
-    colorPick      <- get_input("colorpicker") %||% "Paired"
+    # 1. Parameters
+    PlotType       <- or_default(get_input("PlotType"), "Bar Chart")
+    colorPick      <- or_default(get_input("colorpicker"), "Okabe-Ito")
+    fontFamily     <- or_default(get_input("plotFont"), "sans")
     axis_text_size <- get_input("axis_text_size") %||% 10
     xTextAngle     <- get_input("xTextAngle") %||% 0
     plotTitle      <- get_input("plotTitle") %||% ""
     legendTitle    <- get_input("legendTitle") %||% "Gene"
-    legendPosition <- get_input("legendPosition") %||% "right"
-    scalePick      <- get_input("scale") %||% "normal"
-    # (Exportformat und -größe liest der Download-Handler aus plot_format_*/plot_w_*/plot_h_*/plot_res_*)
+    legendPosition <- or_default(get_input("legendPosition"), "right")
+    scalePick      <- or_default(get_input("scale"), "normal")
+    # dCq and ddCq are log2 values already and can be zero or negative: a log axis is only for RQ and fold change
+    if (!PlotDataCol %in% c("expr", "FC")) scalePick <- "normal"
+    # (the download handler reads format and size of the export from plot_format_*/plot_w_*/plot_h_*/plot_res_*)
 
-    # 2. Achsen Titel
+    # 2. Axis titles
     xTitle <- if(nzchar(get_input("xlab_custom") %||% "")) get_input("xlab_custom") else "Sample"
     final_yTitle <- if(nzchar(get_input("ylab_custom") %||% "")) get_input("ylab_custom") else yTitle
     
@@ -1426,12 +852,21 @@ server <- function(input, output, session) {
       df$Sample <- as.factor(df$Sample)
     }
     
-    # 4. Farb-Management
+    # 3b. Gene order ("Gene Ordering"): bars within a sample, legend, colours and the panels of "Facet by Gene"
+    gene_order <- gene_levels(df$Gene, get_input("gene_order"))
+    as_gene <- function(x) factor(as.character(x), levels = gene_order)
+    df$Gene <- as_gene(df$Gene)
+
+    # 4. Colours
     numberOfGenes <- n_distinct(df$Gene)
-    GeneNames     <- as.character(unique(df$Gene))
+    GeneNames     <- gene_order
     
     if (colorPick == "viridis") {
       colourpalette <- viridisLite::viridis(numberOfGenes)
+    } else if (colorPick == "Okabe-Ito") {
+      # colour-blind safe palette (Okabe & Ito); more than 8 genes are interpolated
+      okabe_ito <- c("#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00", "#F0E442", "#000000")
+      colourpalette <- if (numberOfGenes <= 8) okabe_ito[seq_len(numberOfGenes)] else colorRampPalette(okabe_ito)(numberOfGenes)
     } else {
       min_colors <- 3
       max_colors <- RColorBrewer::brewer.pal.info[colorPick, "maxcolors"] %||% 8
@@ -1440,9 +875,14 @@ server <- function(input, output, session) {
     }
     names(colourpalette) <- GeneNames
     
-    # 5. Tooltip-Vorbereitung
+    # 5. Tooltips
     val_vec <- as.numeric(df[[PlotDataCol]])
     err_vec <- as.numeric(df[[PlotDataError]])
+    # ends of the error bars (plot_data() provides them; symmetric if they are missing)
+    if (!all(c("err_low", "err_high") %in% names(df))) {
+      df$err_low <- val_vec - err_vec
+      df$err_high <- val_vec + err_vec
+    }
     
     df$tooltip_text <- paste0(
       "<b>Sample:</b> ", df$Sample,
@@ -1453,14 +893,12 @@ server <- function(input, output, session) {
     )
     df$hover_id <- paste(df$Sample, df$Gene, sep = " / ")
 
-    # 6. Plot-Basis erstellen (interaktive ggiraph-Geoms; beim Export werden sie wie normale Geoms gezeichnet)
+    # 6. Base plot (interactive ggiraph geoms; in the export they are drawn like ordinary geoms)
     p <- ggplot(df, aes(x = Sample, y = !!sym(PlotDataCol), fill = Gene, color = Gene, group = Gene,
                         tooltip = tooltip_text, data_id = hover_id))
 
     if (PlotType == "Bar Chart") {
       p <- p + geom_bar_interactive(stat = "identity", position = position_dodge(0.9), width = 0.7)
-    } else if (PlotType == "Boxplot") {
-      p <- p + geom_boxplot_interactive(position = position_dodge(0.9))
     } else {
       p <- p + geom_point_interactive(position = position_dodge(0.9), size = 3)
     }
@@ -1469,18 +907,30 @@ server <- function(input, output, session) {
     if (isTRUE(get_input("ShowErrorBar"))) {
       p <- p + geom_errorbar(
         aes(
-          ymin = !!sym(PlotDataCol) - !!sym(PlotDataError), 
-          ymax = !!sym(PlotDataCol) + !!sym(PlotDataError)
+          ymin = err_low,
+          ymax = err_high
         ),
         width = 0.25,
         color = "black",
         position = position_dodge(0.9),
         show.legend = FALSE,
-        na.rm = TRUE # Werte ohne SD (n < 2) erhalten keinen Fehlerbalken
+        na.rm = TRUE # values without SD (n < 2) get no error bar
+      )
+    }
+
+    # 7b. single replicates on top of the bars (see replicate_points() in analysis.R)
+    if (!is.null(points) && nrow(points) > 0) {
+      points$Sample <- factor(points$Sample, levels = levels(df$Sample))
+      points$Gene <- as_gene(points$Gene)
+      points <- points[!is.na(points$Gene), , drop = FALSE]
+      p <- p + geom_point(
+        data = points, aes(x = Sample, y = value, group = Gene), inherit.aes = FALSE,
+        position = position_dodge(0.9), shape = 21, size = 1.8, fill = "white", color = "black",
+        show.legend = FALSE, na.rm = TRUE
       )
     }
     
-    # 8. Ästhetik & ggpubr Integration
+    # 8. Appearance and ggpubr
     p <- p + scale_fill_manual(values = colourpalette) + 
       scale_color_manual(values = colourpalette)
     
@@ -1489,32 +939,78 @@ server <- function(input, output, session) {
       p <- p + geom_hline(yintercept = intercept_val, linetype = "dashed", color = "grey50")
     }
     
-    # 9. Signifikanz Labels (Positionierung korrigiert)
+    # 9. Significance labels
     if (isTRUE(get_input("show_significance")) && !is.null(stats_df)) {
       stats_df$signif <- signif_symbol(stats_df$adj.p.value) # same symbols as in the statistics table
-      
-      df_merged <- merge(df, stats_df[, c("genes", "Label", "signif")], 
-                         by.x = c("Gene", "Sample"), by.y = c("genes", "Label"), all.x = TRUE)
-      df_merged$signif[is.na(df_merged$signif)] <- "" # e.g. the calibrator/control has no test result
+      text_size <- axis_text_size * 0.35
+      log_axis <- scalePick != "normal"
+      faceted <- isTRUE(get_input("facet_by_gene"))
+      # share of the panel height a label needs: without this room the labels are cut off in small panels
+      label_height <- label_share(axis_text_size, plot_height, faceted = faceted,
+                                  panel_rows = if (faceted) ggplot2::wrap_dims(n_distinct(df$Gene))[1] else 1,
+                                  legend_on_top = legendPosition %in% c("top", "bottom"))
+      brackets <- NULL
+      if (identical(get_input("signif_style"), "brackets")) {
+        # upper end of everything drawn for a bar: the bar, its error bar and its replicate points
+        tops <- df
+        tops$value <- val_vec
+        tops$top <- pmax(val_vec, if (isTRUE(get_input("ShowErrorBar"))) df$err_high else NA, na.rm = TRUE)
+        if (!is.null(points) && nrow(points) > 0) {
+          highest <- tapply(points$value, paste(points$Sample, points$Gene), max, na.rm = TRUE)
+          tops$top <- pmax(tops$top, highest[paste(tops$Sample, tops$Gene)], na.rm = TRUE)
+        }
+        brackets <- significance_brackets(tops, stats_df, faceted = faceted, log_axis = log_axis, label_height = label_height)
+      }
+      if (!is.null(brackets)) {
+        brackets$segments$Gene <- as_gene(brackets$segments$Gene)
+        brackets$labels$Gene <- as_gene(brackets$labels$Gene)
+        p <- p +
+          geom_segment(data = brackets$segments, aes(x = x, xend = xend, y = y, yend = yend), inherit.aes = FALSE,
+                       colour = "black", linewidth = 0.4) +
+          geom_text(data = brackets$labels, aes(x = x, y = y, label = label), inherit.aes = FALSE, vjust = -0.15,
+                    size = text_size, colour = "black") +
+          geom_blank(data = brackets$labels, aes(x = x, y = room), inherit.aes = FALSE)   # room for the label of the highest bracket
+      }
 
-      p <- p + geom_text(
-        data = df_merged,
-        # ohne SD (n < 2) sitzt das Label direkt über dem Wert
-        aes(x = Sample, y = !!sym(PlotDataCol) + dplyr::coalesce(!!sym(PlotDataError), 0), label = signif, group = Gene),
-        vjust = -0.5, 
-        position = position_dodge(0.9),
-        size = axis_text_size * 0.35,
-        color = "black",
-        show.legend = FALSE,
-        inherit.aes = FALSE
-      )
+      # stars above the bar of the sample that was compared (with its control or its partner)
+      stars <- stats::aggregate(signif ~ genes + group1, data = stats_df, FUN = paste, collapse = " ")
+      df_merged <- merge(df, stars, by.x = c("Gene", "Sample"), by.y = c("genes", "group1"), all.x = TRUE)
+      df_merged$signif[is.na(df_merged$signif)] <- "" # e.g. the calibrator/control has no test result
+      df_merged$Gene <- as_gene(df_merged$Gene)
+
+      if (!identical(get_input("signif_style"), "brackets")) {
+        # without SD (n < 2) the label sits directly above the value
+        df_merged$label_y <- dplyr::coalesce(df_merged$err_high, as.numeric(df_merged[[PlotDataCol]]))
+        p <- p + geom_text(
+          data = df_merged,
+          aes(x = Sample, y = label_y, label = signif, group = Gene),
+          vjust = -0.5,
+          position = position_dodge(0.9),
+          size = text_size,
+          color = "black",
+          show.legend = FALSE,
+          inherit.aes = FALSE
+        )
+        # room above the highest label of every panel
+        labelled <- df_merged[nzchar(df_merged$signif) & !is.na(df_merged$label_y) & (!log_axis | df_merged$label_y > 0), ]
+        if (nrow(labelled) > 0) {
+          shown <- val_vec[!is.na(val_vec) & (!log_axis | val_vec > 0)]
+          panel_of <- function(gene) if (faceted) as.character(gene) else rep("all", length(gene))
+          lows <- tapply(shown, panel_of(df$Gene[!is.na(val_vec) & (!log_axis | val_vec > 0)]), min)
+          tops <- tapply(labelled$label_y, panel_of(labelled$Gene), max)
+          room <- data.frame(Gene = labelled$Gene[match(names(tops), panel_of(labelled$Gene))], Sample = labelled$Sample[1])
+          room$y <- mapply(function(top, low) headroom(top, if (log_axis) low else min(low, 0), label_height, log_axis),
+                           tops, lows[names(tops)])
+          p <- p + geom_blank(data = room, aes(x = Sample, y = y), inherit.aes = FALSE)
+        }
+      }
     }
     
-    # 10. Theme & Gitterlinien Fix
+    # 10. Theme and grid lines
     p <- p + labs(x = xTitle, y = final_yTitle, title = plotTitle, fill = legendTitle, color = legendTitle) +
-      ggpubr::theme_pubr() + 
+      theme_qrat() +
       theme(
-        text = element_text(size = axis_text_size, family = fontfamily),
+        text = element_text(size = axis_text_size, family = fontFamily),
         plot.title = element_text(size = axis_text_size + 4, face = "bold", hjust = 0.5),
         axis.title = element_text(size = axis_text_size + 2, face = "bold"),
         axis.text.x = element_text(
@@ -1527,7 +1023,7 @@ server <- function(input, output, session) {
         legend.position = legendPosition,
         legend.title = element_text(face = "bold"),
         strip.text = element_text(size = axis_text_size, face = "bold"),
-        panel.grid = element_blank() # Publication ready: keine Linien
+        panel.grid = element_blank() # publication ready: no grid lines
       )
     
     if (isTRUE(get_input("facet_by_gene"))) {
@@ -1535,160 +1031,72 @@ server <- function(input, output, session) {
     }
     
     if (scalePick != "normal") {
-      p <- p + ggpubr::yscale(scalePick, .format = TRUE)
+      p <- p + log_y_scale(scalePick)
     }
     
-    # 11. Ausgabe: ggplot-Objekt für den Export, sonst dasselbe Objekt interaktiv als SVG (ggiraph)
+    # 11. Result: the ggplot object for the export, otherwise the same object interactive as SVG (ggiraph)
     if (isTRUE(export_mode)) {
-      return(p) # Gibt das ggplot-Objekt zurück
+      return(p) # returns the ggplot object
     } else {
       return(qrat_girafe(p, width_svg = 10, height_svg = 5))
     }
   }
 
-  # Gemeinsame ggiraph-Einstellungen: Tooltip, Hover-Hervorhebung, Zoom, responsive Breite.
-  # Auswahl per Klick nur dort, wo sie ausgewertet wird (Plate View), sonst deaktiviert.
-  qrat_girafe <- function(p, width_svg, height_svg, selection = opts_selection(type = "none")) {
-    girafe(
-      ggobj = p, width_svg = width_svg, height_svg = height_svg,
-      options = list(
-        opts_sizing(rescale = TRUE),
-        opts_tooltip(css = "background:#ffffff;color:#212529;border:1px solid #ced4da;border-radius:6px;padding:6px 10px;font-size:12px;box-shadow:0 2px 6px rgba(0,0,0,0.15);",
-                     opacity = 1, use_fill = FALSE),
-        opts_hover(css = "opacity:0.7;cursor:pointer;"),
-        selection,
-        opts_zoom(min = 1, max = 5),
-        opts_toolbar(saveaspng = TRUE, pngname = "qRAT_plot")
+  ## data and settings of the four result plots (see plot_data() and replicate_points() in analysis.R)
+  ##   result, element: reactive with the result tables and the table to plot
+  ##   sfx:             suffix of the plot inputs of that tab
+  ##   limma:           reactive with the statistics (only evaluated when significance labels are shown)
+  prepared_plot <- function(result, element, kind, sfx, limma) {
+    reactive({
+      info <- result()
+      req(info, info[[element]])
+      setting <- function(id) input[[paste0(id, sfx)]]
+      data_pick <- or_default(setting("PlotData"), if (kind == "absolute") "RQ" else "Fold Change")
+      d <- plot_data(
+        info[[element]], kind, samples = setting("SamplePicker"), genes = setting("GenePicker"), data_pick = data_pick,
+        error_type = or_default(setting("error_type"), "sd"), asymmetric = isTRUE(setting("asym_error"))
       )
-    )
+      validate(need(nrow(d$plot_df) > 0, "No data selected: choose at least one sample and one gene."))
+      d$stats <- if (isTRUE(setting("show_significance"))) safely(limma()) else NULL
+      d$points <- if (isTRUE(setting("show_points"))) {
+        selected_samples <- setting("SamplePicker")
+        selected_genes <- setting("GenePicker")
+        replicate_points(if (kind == "absolute") info$units_abs else info$units_rel, data_pick) %>%
+          filter(Sample %in% selected_samples, Gene %in% selected_genes)
+      }
+      d
+    })
   }
-  
-  
-  # --- Anwendung im Server-Teil ---
-  
-  
-  # Dieses Reactive bereitet alles für dCq vor (Single Plate)
-  prepared_dCq_data <- reactive({
-    info <- resultDdct()
-    req(info, info$absolute)
-    
-    # 1. Filtern
-    df_plot <- info$absolute %>%
-      mutate(Sample = as.character(Sample)) %>%
-      filter(Sample %in% input$SamplePicker, Gene %in% input$GenePicker)
-    
-    validate(need(nrow(df_plot) > 0, "Keine Daten ausgewählt."))
-    
-    # 2. Spalten-Mapping & Logik
-    PlotDataPick <- input$PlotData %||% "RQ"
-    col_name_dcq <- if("dCt" %in% names(df_plot)) "dCt" else "dCq"
-    col_name_sd  <- if(paste0(col_name_dcq, ".sd") %in% names(df_plot)) paste0(col_name_dcq, ".sd") else "expr.sd"
-    
-    df_plot[[col_name_dcq]] <- as.numeric(df_plot[[col_name_dcq]])
-    df_plot[[col_name_sd]]  <- as.numeric(df_plot[[col_name_sd]])
-    if("expr" %in% names(df_plot)) df_plot$expr <- as.numeric(df_plot$expr)
-    if("expr.sd" %in% names(df_plot)) df_plot$expr.sd <- as.numeric(df_plot$expr.sd)
-    
-    if (PlotDataPick == "RQ") {
-      col_val <- "expr"; col_sd <- "expr.sd"; ylab <- "Relative Quantity (2^-dCq)"
-    } else if (PlotDataPick == "dCq") {
-      col_val <- col_name_dcq; col_sd <- col_name_sd; ylab <- "Delta Cq"
-    } else {
-      df_plot$negdCq <- -(df_plot[[col_name_dcq]])
-      col_val <- "negdCq"; col_sd <- col_name_sd; ylab <- "-Delta Cq"
-    }
-    
-    err_col <- if((input$error_type %||% "sd") == "sem") {
-      n_val <- if(!is.null(df_plot$n)) as.numeric(df_plot$n) else 3
-      df_plot$sem_temp <- df_plot[[col_sd]] / sqrt(n_val)
-      "sem_temp"
-    } else col_sd
-    
-    # Wir geben eine Liste zurück, die alles enthält, was der Plotter braucht
-    # limma nur rechnen, wenn Signifikanz-Labels angezeigt werden
-    return(list(
-      plot_df = df_plot,
-      stats = if (isTRUE(input$show_significance)) safely(calLimma()) else NULL, # ohne Statistik bleibt der Plot, nur ohne Sterne
-      col_val = col_val,
-      err_col = err_col,
-      ylab = ylab
-    ))
-  })
-  
-  
-  output$dcqPlot <- renderGirafe({
-    d <- prepared_dCq_data() # Reactive aufrufen
-    render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "dCq")
-  })
-  
-  
-  
-  
-  prepared_ddCq_data <- reactive({
-    info <- resultDdct()
-    req(info, info$relative)
-    
-    # 1. Filtern basierend auf den DDCt-Pickern
-    df_plot <- info$relative %>%
-      mutate(Sample = as.character(Sample)) %>%
-      filter(Sample %in% input$SamplePickerDDCt, Gene %in% input$GenePickerDDCt)
-    
-    validate(need(nrow(df_plot) > 0, "Keine Daten ausgewählt."))
-    
-    # 2. Daten-Typ Wahl
-    PlotDataPick <- input$PlotDataDDCt %||% "Fold Change"
-    
-    # Numerische Konvertierung sicherstellen
-    if("FC" %in% names(df_plot)) df_plot$FC <- as.numeric(df_plot$FC)
-    if("FC.sd" %in% names(df_plot)) df_plot$FC.sd <- as.numeric(df_plot$FC.sd)
-    if("ddCt" %in% names(df_plot)) df_plot$ddCt <- as.numeric(df_plot$ddCt)
-    if("ddCt.sd" %in% names(df_plot)) df_plot$ddCt.sd <- as.numeric(df_plot$ddCt.sd)
-    
-    if (PlotDataPick == "Fold Change") {
-      col_val <- "FC"; col_sd <- "FC.sd"; ylab <- "Fold Change (2^-ddCq)"
-    } else {
-      col_val <- "ddCt"; col_sd <- "ddCt.sd"; ylab <- "Delta Delta Cq"
-    }
-    
-    # 3. Fehlerbalken-Logik (SD vs SEM)
-    err_col <- if((input$error_typeDDCt %||% "sd") == "sem") {
-      n_val <- if(!is.null(df_plot$n)) as.numeric(df_plot$n) else 3
-      df_plot$sem_temp <- df_plot[[col_sd]] / sqrt(n_val)
-      "sem_temp"
-    } else col_sd
-    
-    # Rückgabe als Liste für Plot und Export (limma nur bei Signifikanz-Labels)
-    return(list(
-      plot_df = df_plot,
-      stats = if (isTRUE(input$show_significanceDDCt)) safely(calLimma()) else NULL, # ohne Statistik bleibt der Plot, nur ohne Sterne
-      col_val = col_val,
-      err_col = err_col,
-      ylab = ylab
-    ))
-  }) 
-  
-  
-  
-  
-  output$ddctRelGraph2 <- renderGirafe({
-    d <- prepared_ddCq_data()
-    render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "ddCq")
-  })
-  
-  
-  
-  
+  prepared_dCq_data      <- prepared_plot(resultDdct, "absolute", "absolute", "", calLimma)
+  prepared_ddCq_data     <- prepared_plot(resultDdct, "relative", "relative", "DDCt", calLimma)
+  prepared_MultiAbs_data <- prepared_plot(resultDdctMulti, "multiAbsolute", "absolute", "Multi", calLimmaMulti)
+  prepared_MultiRel_data <- prepared_plot(resultDdctMulti, "multiRelative", "relative", "DDCtMulti", calLimmaMulti)
+
+  # input_type selects the plot inputs of the tab (see get_input() in render_qPCR_plot)
+  result_plot <- function(prepared, input_type) {
+    renderGirafe({
+      d <- prepared()
+      render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = input_type, points = d$points)
+    })
+  }
+  output$dcqPlot           <- result_plot(prepared_dCq_data, "dCq")
+  output$ddctRelGraph2     <- result_plot(prepared_ddCq_data, "ddCq")
+  output$ddctMultiAbsGraph <- result_plot(prepared_MultiAbs_data, "MultiAbs")
+  output$ddctRelGraphMulti <- result_plot(prepared_MultiRel_data, "MultiRel")
+
+
+
   
   ## ddCt Expression Data Table Single Plate
   
-  output$ddctRelative <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$ddctRelative <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- resultDdct()
     if (is.null(info)) {
       return(NULL)
     }
     info$relative %>%
       mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
-      rename(ddCq = ddCt, ddCq.sd = ddCt.sd)
+      rename(ddCq = ddCt, ddCq.sd = ddCt.sd, ddCq.sem = ddCt.sem)
   })
   
   
@@ -1700,9 +1108,9 @@ server <- function(input, output, session) {
   
   ## Raw Data Table Multiple Plates
   
-  output$multiplePlatesData <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$multiplePlatesData <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- readMPData()
-    if (is.null(info)) NULL else info$data %>% rename(Plate = PlateNumber, Replicate = rp.num)
+    if (is.null(info)) NULL else info$data %>% rename(Plate = PlateNumber, Replicate = rp.num, Cq = Ct)
   })
   
   
@@ -1712,7 +1120,7 @@ server <- function(input, output, session) {
     info <- readMPData()
     req(info, input$PlateSelect)
 
-    # Zeilennummern beziehen sich auf alle Platten (wie excluded_rows_MP)
+    # row numbers refer to all plates (like excluded_rows_MP)
     mpv <- info$MPV
     mpv$row_id <- seq_len(nrow(mpv))
     plateData <- mpv %>% filter(PlateNumber == input$PlateSelect)
@@ -1722,16 +1130,15 @@ server <- function(input, output, session) {
     plate_view_plot(plateData, row_id = plateData$row_id, selected = as.character(selected))
   })
 
-  # Ausgewählte Wells der angezeigten Platte als manuelle Ausschlüsse übernehmen
-  # (Ausschlüsse auf anderen Platten bleiben erhalten)
+  # take the selected wells of the plate shown over as wells excluded by hand
+  # (exclusions on other plates are kept)
   observeEvent(input$apply_plate_selection_MP, {
     info <- safely(readMPData())
     req(info, input$PlateSelect)
     plate_rows <- which(info$MPV$PlateNumber == input$PlateSelect)
     selected <- intersect(as.integer(input$MultiplotCtCard_selected), plate_rows)
     excluded_rows_MP(sort(union(setdiff(excluded_rows_MP(), plate_rows), selected)))
-    updateRadioButtons(session, "filterModeMP", selected = "manual")
-    showNotification(paste0(length(selected), " wells on plate ", input$PlateSelect, " excluded (Manual Filtering, ",
+    notify(paste0(length(selected), " wells on plate ", input$PlateSelect, " excluded by hand (",
                             length(excluded_rows_MP()), " in total)."), type = "message")
   })
 
@@ -1747,11 +1154,11 @@ server <- function(input, output, session) {
   
   ## Data Table Multiple Plates Show bad replicates
   
-  output$dataMultiplePlatesBadRep <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$dataMultiplePlatesBadRep <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
     info <- multiData()
     req(info)
     data <- info$badReplicates %>%
-      select(PlateNumber, Well, Sample, Gene, rp.num, Cq) %>%
+      select(PlateNumber, Well, Sample, Gene, rp.num, Cq, Reason) %>%
       rename(Plate = PlateNumber, Replicate = rp.num)
     if (is.null(info)) NULL else data
   })
@@ -1778,7 +1185,7 @@ server <- function(input, output, session) {
   
   ## Extracted IPCs Multiple Plates
   
-  output$extractedIPCsTable <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$extractedIPCsTable <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
     if (input$Id027 == TRUE) {
       info <- extractIPCs()
       data <- info$extrIPCs %>% select(PlateNumber, Well, Sample, Gene, Ct, rp.num) %>%
@@ -1791,7 +1198,7 @@ server <- function(input, output, session) {
   
   ## Calibration Factors Table
   
-  output$tableCalibrationFactors <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
+  output$tableCalibrationFactors <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
     if (input$Id027 == TRUE) {
       info <- extractIPCs()
       data <- info$CalibrationFactors %>% mutate(across(where(is.numeric), ~ round(.x, 4)))
@@ -1801,7 +1208,7 @@ server <- function(input, output, session) {
   
   ## Inter-Plate Ct values, calibrated with calibration factor
   
-  output$interPlateCalibration <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$interPlateCalibration <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     if (input$Id027 == TRUE) {
       info <- interPlateCalibration()
       data <- info %>%
@@ -1823,7 +1230,7 @@ server <- function(input, output, session) {
     info <- interPlateCalibration_Plot()
     req(info)
     
-    # Daten filtern basierend auf Auswahl
+    # filter the data by the selection
     cal <- info$calibrated %>% 
       filter(Sample_Gene %in% input$SamplePickerIPCcomparison) %>% 
       mutate(Status = "Calibrated")
@@ -1834,30 +1241,30 @@ server <- function(input, output, session) {
     
     plot_df <- bind_rows(cal, non)
     
-    # Faktor-Level festlegen, damit "Raw" immer links und "Calibrated" rechts steht
+    # factor levels: "Raw" always on the left, "Calibrated" on the right
     plot_df$Status <- factor(plot_df$Status, levels = c("Raw", "Calibrated"))
     
-    # Plot erstellen
+    # build the plot
     p <- ggplot(plot_df, aes(x = Status, y = Ct, color = as.factor(PlateNumber))) +
-      # Boxplot für die Streuung
-      # (ohne eigene Legende: Raw/Calibrated steht schon auf der x-Achse)
+      # box plot for the spread
+      # (no legend of its own: Raw/Calibrated is on the x axis already)
       geom_boxplot(aes(fill = Status), alpha = 0.1, outlier.shape = NA, color = "grey70", show.legend = FALSE) +
-      # Einzelne Punkte (Replikate); Hover hebt alle Punkte derselben Platte hervor
+      # single points (replicates); hovering highlights all points of the same plate
       geom_jitter_interactive(width = 0.15, size = 2, alpha = 0.8,
                   aes(tooltip = paste0("<b>", Status, "</b><br>Plate: ", PlateNumber, "<br>Well: ", Well,
                                        "<br>Ct: ", round(Ct, 2), "<br>Gene: ", Gene),
                       data_id = paste("Plate", PlateNumber))) +
       
-      # scales = "free_y" erlaubt jedem Gen seine eigene Y-Achse
+      # scales = "free_y" gives every gene its own y axis
       facet_wrap(~Sample_Gene, scales = "free_y") +
       theme_minimal() +
-      scale_color_brewer(palette = "Set1") + # Bessere Farben für Platten
+      scale_color_brewer(palette = "Set1") + # distinct colours for the plates
       labs(title = "Effect of Inter-Plate Calibration",
            x = "", y = "Ct Value", color = "Plate") +
       theme(strip.background = element_rect(fill = "#f8f9fa"),
             legend.position = "bottom")
     
-    # Umwandlung in interaktiven Plot
+    # convert to an interactive plot
     qrat_girafe(p, width_svg = 9, height_svg = 6)
   })
   
@@ -1867,28 +1274,28 @@ server <- function(input, output, session) {
   
   ## dCt Gene Expression Table Multiple Plates
   
-  output$ddctAbsoluteMulti <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$ddctAbsoluteMulti <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- resultDdctMulti()
     if (is.null(info)) {
       return(NULL)
     }
     info$multiAbsolute %>%
       mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
-      rename(dCq = dCt, dCq.sd = dCt.sd, RQ = expr, RQ.sd = expr.sd)
+      rename(dCq = dCt, dCq.sd = dCt.sd, dCq.sem = dCt.sem, RQ = expr, RQ.sd = expr.sd, RQ.sem = expr.sem)
   })
   
   
   
   ## ddCq Gene Expression Table Multiple Plates
   
-  output$ddctRelativeMulti <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+  output$ddctRelativeMulti <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- resultDdctMulti()
     if (is.null(info)) {
       return(NULL)
     }
     info$multiRelative %>%
       mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
-      rename(ddCq = ddCt, ddCq.sd = ddCt.sd)
+      rename(ddCq = ddCt, ddCq.sd = ddCt.sd, ddCq.sem = ddCt.sem)
   })
   
   
@@ -1896,251 +1303,124 @@ server <- function(input, output, session) {
   
   
   
-  # # --- Multi Plate Analysis: Absolute dCq Plot ---
   
-  
-  prepared_MultiAbs_data <- reactive({
-    info <- resultDdctMulti()
-    req(info, info$multiAbsolute)
-    
-    # 1. Filtern basierend auf den Multi-Picker-IDs
-    df_plot <- info$multiAbsolute %>%
-      mutate(Sample = as.character(Sample)) %>%
-      filter(Sample %in% input$SamplePickerMulti, Gene %in% input$GenePickerMulti)
-    
-    validate(need(nrow(df_plot) > 0, "Keine Daten für die Auswahl in Multiple Plate (dCq) vorhanden."))
-    
-    PlotDataPick <- input$PlotDataMulti %||% "RQ"
-    
-    # 2. Spalten-Mapping
-    col_name_dcq <- if("dCt" %in% names(df_plot)) "dCt" else "dCq"
-    col_name_sd  <- if(paste0(col_name_dcq, ".sd") %in% names(df_plot)) paste0(col_name_dcq, ".sd") else "expr.sd"
-    
-    # Typ-Sicherheit
-    df_plot[[col_name_dcq]] <- as.numeric(df_plot[[col_name_dcq]])
-    df_plot[[col_name_sd]]  <- as.numeric(df_plot[[col_name_sd]])
-    if("expr" %in% names(df_plot)) df_plot$expr <- as.numeric(df_plot$expr)
-    if("expr.sd" %in% names(df_plot)) df_plot$expr.sd <- as.numeric(df_plot$expr.sd)
-    
-    # 3. Auswahl der Werte & Achsenbeschriftung
-    if (PlotDataPick == "RQ") {
-      col_val <- "expr"; col_sd <- "expr.sd"; ylab <- "Relative Quantity (2^-dCq)"
-    } else if (PlotDataPick == "dCq") {
-      col_val <- col_name_dcq; col_sd <- col_name_sd; ylab <- "Delta Cq"
-    } else {
-      df_plot$negdCq <- -(df_plot[[col_name_dcq]])
-      col_val <- "negdCq"; col_sd <- col_name_sd; ylab <- "-Delta Cq"
-    }
-    
-    # 4. Error-Berechnung
-    err_col <- if((input$error_typeMulti %||% "sd") == "sem") {
-      n_val <- if(!is.null(df_plot$n)) as.numeric(df_plot$n) else 3
-      df_plot$sem_temp <- df_plot[[col_sd]] / sqrt(n_val)
-      "sem_temp"
-    } else col_sd
-    
-    # Rückgabe (limma nur bei Signifikanz-Labels)
-    return(list(
-      plot_df = df_plot,
-      stats = if (isTRUE(input$show_significanceMulti)) safely(calLimmaMulti()) else NULL, # ohne Statistik bleibt der Plot, nur ohne Sterne
-      col_val = col_val,
-      err_col = err_col,
-      ylab = ylab
-    ))
-  })
-  
-  
-  output$ddctMultiAbsGraph <- renderGirafe({
-    d <- prepared_MultiAbs_data()
-    # input_type "MultiAbs" nutzt den Suffix "Multi" für Title, Colors, etc.
-    render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "MultiAbs")
-  })
-  
-  
-  # --- Multi Plate Analysis: Relative ddCq Plot ---
-  
-  
-  prepared_MultiRel_data <- reactive({
-    info <- resultDdctMulti()
-    req(info, info$multiRelative)
-    
-    # 1. Filtern basierend auf den spezifischen Multi-DDCt-Pickern
-    df_plot <- info$multiRelative %>%
-      mutate(Sample = as.character(Sample)) %>%
-      filter(Sample %in% input$SamplePickerDDCtMulti, Gene %in% input$GenePickerDDCtMulti)
-    
-    validate(need(nrow(df_plot) > 0, "Keine Daten für die Auswahl in Multiple Plate (ddCq) vorhanden."))
-    
-    # 2. Daten-Wahl
-    PlotDataPick <- input$PlotDataDDCtMulti %||% "Fold Change"
-    
-    # Typ-Sicherheit
-    if("FC" %in% names(df_plot)) df_plot$FC <- as.numeric(df_plot$FC)
-    if("FC.sd" %in% names(df_plot)) df_plot$FC.sd <- as.numeric(df_plot$FC.sd)
-    if("ddCt" %in% names(df_plot)) df_plot$ddCt <- as.numeric(df_plot$ddCt)
-    if("ddCt.sd" %in% names(df_plot)) df_plot$ddCt.sd <- as.numeric(df_plot$ddCt.sd)
-    
-    if (PlotDataPick == "Fold Change") {
-      col_val <- "FC"; col_sd <- "FC.sd"; ylab <- "Fold Change (2^-ddCq)"
-    } else {
-      col_val <- "ddCt"; col_sd <- "ddCt.sd"; ylab <- "Delta Delta Cq"
-    }
-    
-    # 3. Error-Berechnung
-    err_col <- if((input$error_typeDDCtMulti %||% "sd") == "sem") {
-      n_val <- if(!is.null(df_plot$n)) as.numeric(df_plot$n) else 3
-      df_plot$sem_temp <- df_plot[[col_sd]] / sqrt(n_val)
-      "sem_temp"
-    } else col_sd
-
-    # limma nur bei Signifikanz-Labels
-    return(list(
-      plot_df = df_plot,
-      stats = if (isTRUE(input$show_significanceDDCtMulti)) safely(calLimmaMulti()) else NULL, # ohne Statistik bleibt der Plot, nur ohne Sterne
-      col_val = col_val,
-      err_col = err_col,
-      ylab = ylab
-    ))
-  })  
-  
-  
-  output$ddctRelGraphMulti <- renderGirafe({
-    d <- prepared_MultiRel_data()
-    # Nutzt input_type "MultiRel" -> Suffix "DDCtMulti"
-    render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "MultiRel")
-  })  
-  
-  
-  
-  ## MIQE Checks
-  ## Single Plate MIQE check
-  
-  # Sample/Gene-Kombinationen mit < 2 gültigen technischen Replikaten (Tabelle + Statusbox teilen sich das Reactive)
+  ## MIQE check: Sample/Gene combinations with fewer than 2 valid technical replicates
   lowReplicatesSP <- reactive({
     info <- setData()
     req(info)
-    info$data %>%
-      filter(!is.na(Ct)) %>%
-      count(Sample, Gene) %>%
-      filter(n < 2)
+    low_replicates(info$data)
   })
-
-  output$countTable <- renderDT(lowReplicatesSP())
-
-  output$SinglePlateMIQEcheck <- renderUI({
-    countReplicates <- lowReplicatesSP()
-
-    if (dim(countReplicates)[1] == 0) {
-      tagList(
-        withTags({
-          # style(".fa-check {color:#E87722}")
-          div(
-            class = "bs-component",
-            div(
-              class = "alert alert-success",
-              div(class = "float-right", icon("check", "fa-3x")),
-              h4(class = "alert-heading", "Number of technical replicates >=2")
-            )
-          )
-        }),
-      )
-    } else {
-      tagList(
-        withTags({
-          div(
-            class = "bs-component",
-            div(
-              class = "alert alert-warning",
-              div(class = "float-right", icon("xmark", "fa-3x")),
-              h4(class = "alert-heading", "Replicates")
-            ),
-            p(div(class = "border border-warning", strong("Following samples are below recommended number of technical replicates:"), DTOutput("countTable")))
-          )
-        })
-      )
-    }
-  })
-  
-  ## Multiple Plate MIQE check
-  
   lowReplicatesMP <- reactive({
     info <- multiData()
     req(info)
-    info$data %>%
-      filter(!is.na(Ct)) %>%
-      count(Sample, Gene) %>%
-      filter(n < 2)
+    low_replicates(info$data)
   })
-
-  # eigene Output-ID, damit Single- und Multi-Plate sich die Tabelle nicht gegenseitig überschreiben
+  # separate table ids, so single and multi plate do not overwrite each other's table
+  output$countTable <- renderDT(lowReplicatesSP())
   output$countTableMulti <- renderDT(lowReplicatesMP())
+  output$SinglePlateMIQEcheck <- renderUI(miqe_ui(lowReplicatesSP(), "countTable"))
+  output$MultiplePlateMIQEcheck <- renderUI(miqe_ui(lowReplicatesMP(), "countTableMulti"))
 
-  output$MultiplePlateMIQEcheck <- renderUI({
-    countReplicates <- lowReplicatesMP()
 
-    if (dim(countReplicates)[1] == 0) {
-      tagList(
-        withTags({
-          # style(".fa-check {color:#E87722}")
-          div(
-            class = "bs-component",
-            div(
-              class = "alert alert-success",
-              div(class = "float-right", icon("check", "fa-3x")),
-              h4(class = "alert-heading", "Number of technical replicates >=2")
-            )
-          )
-        }),
-      )
-    } else {
-      tagList(
-        withTags({
-          div(
-            class = "bs-component",
-            div(
-              class = "alert alert-warning",
-              div(class = "float-right", icon("xmark", "fa-3x")),
-              h4(class = "alert-heading", "Replicates")
-            ),
-            p(div(class = "border border-warning", strong("Following samples are below recommended number of technical replicates:"), DTOutput("countTableMulti")))
-          )
-        })
-      )
-    }
+  ## Statistics tables
+  limma_output <- function(result, fit) {
+    renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
+      dt <- result()
+      # a note instead of an empty table (e.g. one sample only, no comparison chosen, no reference gene)
+      validate(need(!is.null(dt), safely(fit())$note %||% "No statistics available: select reference gene(s) and a comparison between at least two samples."))
+      limma_display(dt)
+    })
+  }
+  output$resultLimma <- limma_output(calLimma, resultHTqPCR)
+
+  # What the p-values stand for: biological or only technical replicates
+  statistics_basis <- function(fit) {
+    renderUI({
+      info <- safely(fit())
+      req(info, !is.null(info$result))
+      # matched samples: show which biological replicates were paired, so that a wrong pairing is noticed
+      pairs <- if (isTRUE(info$paired) && !is.null(info$pairs)) {
+        by_pair <- split(paste0(info$pairs$unit, " (", info$pairs$Sample, ")"), info$pairs$pair)
+        div(class = "small mt-1", tags$b("Pairs: "),
+            paste(vapply(names(by_pair), function(i) paste0(i, ": ", paste(by_pair[[i]], collapse = " – ")), character(1)), collapse = "; "),
+            ". Replicates without a partner are not used by the paired t-test and the signed-rank test.")
+      }
+      test_line <- div(class = "small mt-1", tags$b("Test: "), test_label(info$test, info$paired),
+                       if (identical(info$test, "wilcoxon")) " (with few replicates the p-values of a rank test cannot become small: 3 against 3 gives at least 0.1)",
+                       # t is calculated on the Cq scale, where a lower value means more transcript
+                       if (identical(info$statistic, "t")) " (t has the sign of the ddCq value: it is negative where the fold change is above 1)")
+      if (identical(info$basis, "biological")) {
+        div(class = "alert alert-info py-2 small", icon("circle-check"), tags$b(" Tested on biological replicates. "),
+            "The dCq of every biological replicate (target minus the reference of the same sample) enters the test; ",
+            "the p-values refer to the variation between biological samples.", test_line, pairs)
+      } else {
+        div(class = "alert alert-warning py-2 small", icon("triangle-exclamation"), tags$b(" Tested on technical replicates only. "),
+            "The p-values show whether a difference exceeds the measurement noise of this experiment. They say nothing about ",
+            "the variation between biological samples. For a biological conclusion, measure several biological replicates ",
+            "and group them (tab Relative dCq, ", tags$i("Group Biological Replicates"), ").", test_line)
+      }
+    })
+  }
+  # Global test over all samples: which test it is, or why there is none; and its table
+  global_outputs <- function(note_id, table_id, result) {
+    output[[note_id]] <- renderUI({
+      res <- safely(result())
+      req(res)
+      p(class = "text-muted small mb-2",
+        if (!is.null(res$table)) {
+          tagList(tags$b(res$method), ": one test per gene over all samples (", res$statistic, " statistic). A small p-value says that at least ",
+                  "one sample differs; the pairwise comparisons above say which. It is not affected by the choice of comparisons",
+                  " and does not take matched samples into account.")
+        } else res$note)
+    })
+    output[[table_id]] <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
+      res <- result()
+      req(res, !is.null(res$table))
+      global_display(res$table, res$statistic)
+    })
+  }
+  global_outputs("globalNote", "resultGlobal", globalTest)
+  global_outputs("globalNoteMulti", "resultGlobalMulti", globalTestMulti)
+
+  output$statsBasis <- statistics_basis(resultHTqPCR)
+  output$statsBasisMulti <- statistics_basis(resultHTqPCRMulti)
+  output$resultLimmaMulti <- limma_output(calLimmaMulti, resultHTqPCRMulti)
+
+  
+  ## Key figures above the raw data: what is in the file
+  output$summarySingle <- renderUI({
+    raw <- readSinglePlateData()
+    req(raw)
+    data_summary(raw$data)
   })
-
-
-
-  ## Limma Outputs
-  
-  output$resultLimma <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
-    dt <- calLimma()
-    # Hinweis statt leerer Tabelle (z. B. nur eine Probe, kein Vergleich gewählt, keine Referenzgene)
-    validate(need(!is.null(dt), "No statistics available: select reference gene(s) and a comparison between at least two samples."))
-    
-    dt %>%
-      select(Label, genes, t.test, p.value, adj.p.value) %>%
-      rename(Sample = Label, Gene = genes) %>%
-      mutate(significance = signif_symbol(adj.p.value)) %>% # same symbols as in the plots (qPCR.R)
-      mutate(across(c("p.value", "adj.p.value"), label_pvalue(accuracy = 0.0001))) %>%
-      mutate(across(where(is.numeric), ~ round(.x, 4)))
+  output$summaryMulti <- renderUI({
+    raw <- readMPData()
+    req(raw)
+    data_summary(raw$data, n_plates = length(unique(raw$data$PlateNumber)))
   })
-  
-  output$resultLimmaMulti <- renderDT(extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
-    dt <- calLimmaMulti()
-    # Hinweis statt leerer Tabelle (z. B. nur eine Probe, kein Vergleich gewählt, keine Referenzgene)
-    validate(need(!is.null(dt), "No statistics available: select reference gene(s) and a comparison between at least two samples."))
-    dt %>%
-      select(Label, genes, t.test, p.value, adj.p.value) %>%
-      rename(Sample = Label, Gene = genes) %>%
-      mutate(significance = signif_symbol(adj.p.value)) %>% # same symbols as in the plots (qPCR.R)
-      mutate(across(c("p.value", "adj.p.value"), label_pvalue(accuracy = 0.0001))) %>%
-      mutate(across(where(is.numeric), ~ round(.x, 4)))
-  })
-  
-  
-  
-  
+  ## Result of the filter above the quality views, next to the filter settings
+  filter_result <- function(filtered, raw, controls) {
+    renderUI({
+      res <- safely(filtered())
+      req(res, !is.null(res$overview))
+      d <- raw()
+      filter_summary(res$overview, res$badReplicates,
+                     n_controls = sum(d$Sample %in% controls() & d$Gene != ""))
+    })
+  }
+  # number of rows of the list "Wells Not Used", shown in its tab
+  unused_count <- function(filtered) {
+    renderUI({
+      res <- safely(filtered())
+      req(res, !is.null(res$badReplicates))
+      span(class = "tab-count", nrow(res$badReplicates))
+    })
+  }
+  output$unusedCountSingle <- unused_count(setData)
+  output$unusedCountMulti <- unused_count(multiData)
+  output$filterSummarySingle <- filter_result(setData, function() readSinglePlateData()$data, function() input$NTC_Input)
+  output$filterSummaryMulti <- filter_result(multiData, function() readMPData()$data, function() input[[workflow_ids$multi$ntc]])
+
   ## conditions for conditionalpanel Single Plate & Multiple Plate Upload
   output$fileUploadedSingle <- reactive({
     return(!is.null(readSinglePlateData()))
@@ -2154,585 +1434,167 @@ server <- function(input, output, session) {
   
   
   
-  ### Comparison Boxes for Statistical Analysis
-  ### Single Plate
-  # Track the number of input boxes to render
-  counter <- reactiveValues(n = 0)
-  
-  # Track all user inputs
-  AllInputs <- reactive({
-    x <- reactiveValuesToList(input)
-  })
-  
-  observeEvent(input$add_btn, {
-    counter$n <- counter$n + 1
-  })
-  observeEvent(input$rm_btn, {
-    if (counter$n > 0) counter$n <- counter$n - 1
-  })
-  
-  comparisonBoxes <- reactive({
-    n <- counter$n
-    info <- setData()
-    
-    if (n > 0) {
-      isolate({
-        lapply(seq_len(n), function(i) {
-          virtualSelectInput(
-            inputId = paste0("CompsMultiple", i),
-            label = paste0("Comparison ", i),
-            choices = info$CompSamples,
-            multiple = TRUE,
-            maxValues = 2,
-            disableAllOptionsSelectedText = TRUE,
-            showValueAsTags = TRUE,
-            selected = AllInputs()[[paste0("CompsMultiple", i)]]
-          )
-        })
-      })
-    }
-  })
-  
-  # Paarweise Vergleiche aus den Vergleichsboxen ("A:B,C:D", Leerzeichen -> ".").
-  # Hängt direkt von der Auswahl in den Boxen ab; vorher stand sie in isolate(), sodass eine
-  # geänderte Auswahl limma nicht neu rechnen ließ. Nur vollständige Paare (2 Proben) zählen,
-  # damit eine halb ausgefüllte Box keine fehlerhafte Kontrast-Formel erzeugt.
-  build_paired_comparisons <- function(n, prefix) {
-    if (n == 0) return(NULL)
-    pairs <- lapply(seq_len(n), function(i) input[[paste0(prefix, i)]])
-    pairs <- Filter(function(x) length(x) == 2, pairs)
-    if (length(pairs) == 0) return(NULL)
-    multiComps <- paste(vapply(pairs, paste, character(1), collapse = ":"), collapse = ",")
-    gsub(" ", ".", multiComps)
-  }
+  ### Paired comparisons for the statistics (see comparison_controller() in server_components.R)
+  listOfCompsMultiple <- comparison_controller(
+    input, output, session, add_id = "add_btn", rm_id = "rm_btn", prefix = "CompsMultiple",
+    ui_id = "comparisonBoxes_ui", samples = function() safely(setData())$CompSamples
+  )
+  listOfCompsMultipleM <- comparison_controller(
+    input, output, session, add_id = "add_btnM", rm_id = "rm_btnM", prefix = "CompsMultipleM",
+    ui_id = "comparisonBoxesM_ui", samples = function() safely(multiData2())$CompSamples
+  )
 
-  listOfCompsMultiple <- reactive({
-    build_paired_comparisons(counter$n, "CompsMultiple")
-  })
-  
-  output$comparisonBoxes_ui <- renderUI({
-    comparisonBoxes()
-  })
-  
-  ### Comparison Boxes for Statistical Analysis
-  ### Multiple Plates
-  # Track the number of input boxes to render
-  counterM <- reactiveValues(n = 0)
-
-  # (AllInputs ist oben bei Single Plate definiert)
-
-  observeEvent(input$add_btnM, {
-    counterM$n <- counterM$n + 1
-  })
-  observeEvent(input$rm_btnM, {
-    if (counterM$n > 0) counterM$n <- counterM$n - 1
-  })
-  
-  comparisonBoxesM <- reactive({
-    n <- counterM$n
-    info <- multiData2()
-    
-    if (n > 0) {
-      isolate({
-        lapply(seq_len(n), function(i) {
-          virtualSelectInput(
-            inputId = paste0("CompsMultipleM", i),
-            label = paste0("Comparison ", i),
-            choices = info$CompSamples,
-            multiple = TRUE,
-            maxValues = 2,
-            disableAllOptionsSelectedText = TRUE,
-            showValueAsTags = TRUE,
-            selected = AllInputs()[[paste0("CompsMultipleM", i)]]
-          )
-        })
-      })
-    }
-  })
-  
-  listOfCompsMultipleM <- reactive({
-    build_paired_comparisons(counterM$n, "CompsMultipleM")
-  })
-  
-  output$comparisonBoxesM_ui <- renderUI({
-    comparisonBoxesM()
-  })
-  
-  
   
   # --- 5. NAVIGATION & UI-HELPER ---
   
   observeEvent(input$link_to_tab_single, {
-    updateNavbarPage(session, "tabs", selected = "Single Plate Analysis")
+    nav_select("tabs", "Single Plate Analysis")
   })
-  
+
   observeEvent(input$link_to_tab_multi, {
-    updateNavbarPage(session, "tabs", selected = "Multiple Plate Analysis")
+    nav_select("tabs", "Multiple Plate Analysis")
   })
-  
-  
-  # Zuerst den Output definieren
-  output$fileUploaded <- reactive({
-    !is.null(input$dtfile)
+
+  # "Try the example" on the home page: open the single plate workflow with the example data
+  observeEvent(input$try_example, {
+    nav_select("tabs", "Single Plate Analysis")
+    set_single(example_files("single_plate.csv"))
   })
-  
-  # Dann die Optionen setzen
-  outputOptions(output, "fileUploaded", suspendWhenHidden = FALSE)
-  
-  
-  
-  
-  
-  
-  # --- MANUAL FILTERING LOGIC Single Plate---
-  
-  # Speichert die IDs (oder Zeilennummern), die manuell ausgeschlossen wurden
-  excluded_rows <- reactiveVal(numeric(0))
-  
-  # Reset, wenn eine neue Datei geladen wird
-  observeEvent(input$dtfile, {
-    excluded_rows(numeric(0))
-  })
-  
-  # 1. Modal öffnen
-  observeEvent(input$open_manual_filter, {
-    req(input$dtfile)
-    info <- safely(readSinglePlateData())
-    df <- info$data
-    if(is.null(df)) return()
-    
-    # Füge eine temporäre ID hinzu, um Zeilen eindeutig zu identifizieren
-    df$RowID <- 1:nrow(df)
-    
-    showModal(modalDialog(
-      title = "Manual Outlier Selection",
-      size = "l", # Large modal
-      h5("Click on rows to mark them as outliers (excluded)."),
-      DTOutput("manual_filter_table"),
-      footer = tagList(
-        modalButton("Cancel"),
-        actionButton("save_manual_filter", "Apply Exclusions", class = "btn-success")
-      )
-    ))
-  })
-  
-  # 2. Tabelle im Modal rendern
-  output$manual_filter_table <- renderDT({
-    info <- readSinglePlateData()
-    df <- info$data
-    req(df)
-    
-    # Wir zeigen Sample, Gene, Ct und Position (falls vorhanden) an
-    datatable(df %>% select(any_of(c("Sample", "Gene", "Ct", "Cq", "Pos", "Well"))),
-              selection = list(mode = 'multiple', selected = excluded_rows()),
-              options = list(pageLength = 10, scrollX = TRUE))
-  })
-  
-  # 3. Speichern der Auswahl
-  observeEvent(input$save_manual_filter, {
-    # Die Indices der in der Tabelle ausgewählten Zeilen holen
-    selected_indices <- input$manual_filter_table_rows_selected
-    
-    # Speichern
-    excluded_rows(selected_indices)
-    
-    removeModal()
-    
-    # Optional: Eine Notification anzeigen
-    showNotification(paste(length(selected_indices), "data points manually excluded."), type = "message")
-  })
-  
-  # UI Feedback: Wie viele sind ausgeschlossen?
-  output$manual_filter_status <- renderUI({
-    count <- length(excluded_rows())
-    if(count > 0) {
-      tags$div(style="color: red; font-weight: bold;", 
-               paste(count, "data points currently excluded."))
-    } else {
-      tags$div(style="color: green;", "No manual exclusions.")
-    }
-  })  
-  
-  
-  
-  
-  # --- MANUAL FILTERING LOGIC (MULTIPLE PLATES) ---
-  
-  # Speicher für ausgeschlossene Zeilen (MP)
-  excluded_rows_MP <- reactiveVal(numeric(0))
-  
-  # Reset, wenn neue Platten geladen werden
-  observeEvent(input$plates, {
-    excluded_rows_MP(numeric(0))
-  })
-  
-  # 1. Modal öffnen (MP)
-  observeEvent(input$open_manual_filter_MP, {
-    req(input$plates)
-    info <- safely(readMPData())
-    df <- info$data
-    if(is.null(df)) return()
-    
-    showModal(modalDialog(
-      title = "Manual Outlier Selection (Multiple Plates)",
-      size = "l", 
-      h5("Click on rows to mark them as outliers (excluded)."),
-      DTOutput("manual_filter_table_MP"),
-      footer = tagList(
-        modalButton("Cancel"),
-        actionButton("save_manual_filter_MP", "Apply Exclusions", class = "btn-success")
-      )
-    ))
-  })
-  
-  # 2. Tabelle im Modal rendern (MP)
-  output$manual_filter_table_MP <- renderDT({
-    info <- readMPData()
-    df <- info$data
-    req(df)
-    
-    # Wir zeigen PlateNumber, Sample, Gene, Ct an
-    cols_to_show <- c("PlateNumber", "Sample", "Gene", "Ct", "Cq", "Pos", "Well")
-    
-    datatable(df %>% select(any_of(cols_to_show)),
-              selection = list(mode = 'multiple', selected = excluded_rows_MP()),
-              options = list(pageLength = 10, scrollX = TRUE))
-  })
-  
-  # 3. Speichern der Auswahl (MP)
-  observeEvent(input$save_manual_filter_MP, {
-    selected_indices <- input$manual_filter_table_MP_rows_selected
-    excluded_rows_MP(selected_indices)
-    removeModal()
-    showNotification(paste(length(selected_indices), "data points manually excluded (MP)."), type = "message")
-  })
-  
-  # Status Anzeige UI (MP)
-  output$manual_filter_status_MP <- renderUI({
-    count <- length(excluded_rows_MP())
-    if(count > 0) {
-      tags$div(style="color: red; font-weight: bold;", 
-               paste(count, "data points currently excluded."))
-    } else {
-      tags$div(style="color: green;", "No manual exclusions.")
-    }
-  })    
-  
-  
-  
-  
-  
-  # --- MANUELLE PROBEN-GRUPPIERUNG SP ---
-  manual_group_cnt <- reactiveVal(0)
-  active_group_ids <- reactiveVal(c())
-  confirmedGrouping <- reactiveVal(NULL)
-  
-  createGroupUI <- function(id, name = "", selected_samples = NULL, available_samples = c("")) {
-    tags$div(
-      id = paste0("group_container_", id),
-      style = "border: 1px solid #dee2e6; padding: 15px; margin-bottom: 10px; border-radius: 8px; background: #fdfdfd;",
-      layout_column_wrap(
-        width = 1/2,
-        textInput(paste0("man_group_name_", id), "Group Name", value = name, placeholder = "e.g. Treatment-A"),
-        virtualSelectInput(paste0("man_group_samples_", id), "Assign Samples", 
-                           choices = available_samples, selected = selected_samples,
-                           multiple = TRUE, search = TRUE)
-      ),
-      tags$div(style = "text-align: right;",
-               actionButton(paste0("remove_grp_btn_", id), "Remove Group", 
-                            icon = icon("trash-can"), class = "btn-link text-danger btn-sm"))
-    )
+
+  # Back/Next below the tabs of a workflow: the tabs are the steps of the analysis, in this order
+  step_navigation <- function(tabs_id, steps, ready) {
+    position <- function() match(input[[tabs_id]], steps)
+    output[[paste0(tabs_id, "_steps")]] <- renderUI({
+      req(isTRUE(safely(ready())))
+      i <- position()
+      req(i)
+      div(class = "d-flex justify-content-between align-items-center mt-2 mb-4",
+          if (i > 1) actionButton(paste0(tabs_id, "_back"), tagList(icon("arrow-left"), " ", steps[i - 1]), class = "btn-outline-primary btn-sm") else span(),
+          if (i < length(steps)) actionButton(paste0(tabs_id, "_next"), tagList("Next: ", steps[i + 1], " ", icon("arrow-right")), class = "btn-primary") else span())
+    })
+    observeEvent(input[[paste0(tabs_id, "_next")]], nav_select(tabs_id, steps[min(position() + 1, length(steps))]))
+    observeEvent(input[[paste0(tabs_id, "_back")]], nav_select(tabs_id, steps[max(position() - 1, 1)]))
   }
-  
-  observeEvent(input$open_grouping_modal, {
-    showModal(modalDialog(
-      title = "Configure Biological Replicates (Single Plate)",
-      size = "l", easyClose = FALSE,
-      footer = tagList(modalButton("Cancel"), actionButton("save_grouping_btn", "Apply & Save", class = "btn-success")),
-      tags$div(id = "manual_groups_wrapper", style = "min-height: 100px;"),
-      hr(),
-      actionButton("add_manual_group_btn", "Add New Group", icon = icon("plus-circle"), class = "btn-outline-primary")
-    ))
-    
-    current_data <- confirmedGrouping()
-    available_samples <- c("")
-    try({
-      raw_info <- readSinglePlateData()
-      if (!is.null(raw_info)) available_samples <- sort(unique(as.character(raw_info$data$Sample)))
-    }, silent = TRUE)
-    
-    if (!is.null(current_data) && length(current_data) > 0) {
-      saved_ids <- names(current_data)
-      active_group_ids(saved_ids)
-      for (id in saved_ids) {
-        insertUI(selector = "#manual_groups_wrapper", where = "beforeEnd",
-                 ui = createGroupUI(id, current_data[[id]]$name, current_data[[id]]$samples, available_samples))
-      }
-    }
-  })
-  
-  observeEvent(input$add_manual_group_btn, {
-    new_id <- as.character(manual_group_cnt() + 1)
-    manual_group_cnt(as.numeric(new_id))
-    active_group_ids(c(active_group_ids(), new_id))
-    
-    available_samples <- c("")
-    try({
-      raw_info <- readSinglePlateData()
-      if (!is.null(raw_info)) available_samples <- sort(unique(as.character(raw_info$data$Sample)))
-    }, silent = TRUE)
-    
-    insertUI(selector = "#manual_groups_wrapper", where = "beforeEnd",
-             ui = createGroupUI(new_id, available_samples = available_samples))
-  })
-  
-  observeEvent(input$save_grouping_btn, {
-    group_data <- list()
-    for (id in active_group_ids()) {
-      name <- input[[paste0("man_group_name_", id)]]
-      samples <- input[[paste0("man_group_samples_", id)]]
-      if (!is.null(name) && name != "" && length(samples) > 0) {
-        group_data[[id]] <- list(name = name, samples = samples)
-      }
-    }
-    confirmedGrouping(group_data)
-    removeModal()
-    showNotification("Grouping updated.", type = "message")
-  })
-  
-  # Genau ein Remove-Observer pro Gruppen-ID. Vorher entstanden bei jeder Änderung neue Kopien,
-  # und ohne local() hörten alle Observer nur auf den Button der zuletzt angelegten Gruppe.
-  observed_group_ids <- character(0)
-  observe({
-    new_ids <- setdiff(active_group_ids(), observed_group_ids)
-    observed_group_ids <<- c(observed_group_ids, new_ids)
-    for (new_id in new_ids) {
-      local({
-        id <- new_id
-        observeEvent(input[[paste0("remove_grp_btn_", id)]], {
-          removeUI(selector = paste0("#group_container_", id))
-          active_group_ids(active_group_ids()[active_group_ids() != id])
-        }, ignoreInit = TRUE)
-      })
-    }
-  })
-  
-  
-  # --- MANUELLE PROBEN-GRUPPIERUNG MP ---
-  manual_group_cnt_multi <- reactiveVal(0)
-  active_group_ids_multi <- reactiveVal(c())
-  confirmedGroupingMulti <- reactiveVal(NULL)
-  
-  # Hilfsfunktion (IDs sind spezifisch für Multi-Plate)
-  createGroupUIMulti <- function(id, name = "", selected_samples = NULL, available_samples = c("")) {
-    tags$div(
-      id = paste0("group_container_multi_", id),
-      style = "border: 1px solid #dee2e6; padding: 15px; margin-bottom: 10px; border-radius: 8px; background: #fdfdfd;",
-      layout_column_wrap(
-        width = 1/2,
-        textInput(paste0("man_group_name_multi_", id), "Group Name", value = name, placeholder = "e.g. Wildtype-Group"),
-        virtualSelectInput(paste0("man_group_samples_multi_", id), "Assign Samples", 
-                           choices = available_samples, selected = selected_samples,
-                           multiple = TRUE, search = TRUE)
-      ),
-      tags$div(style = "text-align: right;",
-               actionButton(paste0("remove_grp_btn_multi_", id), "Remove Group", 
-                            icon = icon("trash-can"), class = "btn-link text-danger btn-sm"))
-    )
+  step_navigation("tabsSingle", workflow_steps$single, function() !is.null(readSinglePlateData()))
+  step_navigation("tabsMulti", workflow_steps$multi, function() !is.null(multiData()))
+
+  # Notice in the result tabs if wells were removed: the filter also works when its tab was never opened
+  filter_notice <- function(id, tabs_id, removed) {
+    output[[id]] <- renderUI({
+      bad <- safely(removed())
+      req(!is.null(bad), nrow(bad) > 0)
+      reasons <- table(bad$Reason)
+      div(class = "small mb-3 px-3 py-2 rounded", style = "background: #fff6ee; border-left: 4px solid #f47c3c; color: #5c4634;", icon("filter"), " ",
+          tags$b(paste0(nrow(bad), " well(s) are not part of this analysis")),
+          paste0(" (", paste0(reasons, " x ", tolower(names(reasons)), collapse = ", "), "). "),
+          actionLink(paste0(id, "_review"), "Review in Filtering & Quality"))
+    })
+    observeEvent(input[[paste0(id, "_review")]], nav_select(tabs_id, "Filtering & Quality"))
   }
-  
-  # 1. Modal öffnen
-  observeEvent(input$open_grouping_modalMulti, {
-    
-    mp_info <- safely(multiData())
-    req(mp_info) 
-    
-    removeModal() 
-    
-    showModal(modalDialog(
-      title = "Configure Biological Replicates (Multiple Plates)",
-      size = "l", 
-      easyClose = FALSE,
-      footer = tagList(
-        modalButton("Cancel"), 
-        actionButton("save_grouping_btn_multi", "Apply & Save", class = "btn-success")
-      ),
-      tags$div(id = "manual_groups_wrapper_multi", style = "min-height: 100px;"),
-      hr(),
-      actionButton("add_manual_group_btn_multi", "Add New Group", icon = icon("plus-circle"), class = "btn-outline-primary")
-    ))
-    
-    # Probenliste aus der multiData Reactive beziehen
-    available_samples <- c("")
-    if (!is.null(mp_info)) {
-      # Wir greifen auf die Spalte 'Sample' im Daten-Element der Liste zu
-      available_samples <- sort(unique(as.character(mp_info$data$Sample)))
-    }
-    
-    # Vorhandene Gruppen wiederherstellen
-    current_data <- confirmedGroupingMulti()
-    if (!is.null(current_data) && length(current_data) > 0) {
-      saved_ids <- names(current_data)
-      active_group_ids_multi(saved_ids)
-      for (id in saved_ids) {
-        insertUI(selector = "#manual_groups_wrapper_multi", where = "beforeEnd",
-                 ui = createGroupUIMulti(id, current_data[[id]]$name, current_data[[id]]$samples, available_samples))
-      }
-    }
+  for (id in c("filterNote_dCq", "filterNote_ddCq")) local({
+    this <- id
+    filter_notice(this, "tabsSingle", function() setData()$badReplicates)
+    filter_notice(paste0(this, "Multi"), "tabsMulti", function() multiData()$badReplicates)
   })
   
-  # 2. Neue Gruppe hinzufügen
-  observeEvent(input$add_manual_group_btn_multi, {
-    new_id <- as.character(manual_group_cnt_multi() + 1)
-    manual_group_cnt_multi(as.numeric(new_id))
-    active_group_ids_multi(c(active_group_ids_multi(), new_id))
-    
-    available_samples <- c("")
-    mp_info <- safely(multiData())
-    if (!is.null(mp_info)) {
-      available_samples <- sort(unique(as.character(mp_info$data$Sample)))
-    }
-    
-    insertUI(selector = "#manual_groups_wrapper_multi", where = "beforeEnd",
-             ui = createGroupUIMulti(new_id, available_samples = available_samples))
-  })
   
-  # 3. Speichern
-  observeEvent(input$save_grouping_btn_multi, {
-    group_data <- list()
-    for (id in active_group_ids_multi()) {
-      name <- input[[paste0("man_group_name_multi_", id)]]
-      samples <- input[[paste0("man_group_samples_multi_", id)]]
-      if (!is.null(name) && name != "" && length(samples) > 0) {
-        group_data[[id]] <- list(name = name, samples = samples)
-      }
-    }
-    confirmedGroupingMulti(group_data)
-    removeModal()
-    showNotification("Multi-Plate Grouping updated.", type = "message")
-  })
   
-  # 4. Löschen von Gruppen (genau ein Observer pro Gruppen-ID, siehe Single Plate)
-  observed_group_ids_multi <- character(0)
+  
+  
+  
+  
+  
+  # --- Manual filtering (see manual_filter_controller() in server_components.R) ---
+  # excluded row numbers of the raw data (multi plate: over all plates)
+  excluded_rows <- manual_filter_controller(
+    input, output, session, sfx = "", source = single_file,
+    raw_data = function() safely(readSinglePlateData())$data, title = "Manual Outlier Selection"
+  )
+  excluded_rows_MP <- manual_filter_controller(
+    input, output, session, sfx = "_MP", source = multi_files,
+    raw_data = function() safely(readMPData())$data, title = "Manual Outlier Selection (Multiple Plates)"
+  )
+
+
+  # --- Primer efficiencies (see efficiency_controller() in server_components.R) ---
+  gene_names <- function(data) if (is.null(data)) character(0) else unique(as.character(data$Gene))
+  efficiencies <- efficiency_controller(
+    input, output, session, open_id = "open_efficiency", sfx = "",
+    genes = function() gene_names(safely(readSinglePlateData())$data)
+  )
+  efficienciesMulti <- efficiency_controller(
+    input, output, session, open_id = "open_efficiencyMulti", sfx = "Multi",
+    genes = function() gene_names(safely(readMPData())$data)
+  )
+
+
+  # --- Grouping of biological replicates (see grouping_controller() in server_components.R) ---
+  sample_names <- function(data) if (is.null(data)) character(0) else sort(unique(as.character(data$Sample)))
+
+  grouping_single <- grouping_controller(
+    input, output, session, open_id = "open_grouping_modal", end = "", mid = "",
+    samples = function() sample_names(safely(readSinglePlateData())$data),
+    title = "Configure Biological Replicates (Single Plate)", placeholder = "e.g. Treatment-A"
+  )
+  confirmedGrouping <- grouping_single$confirmed
+  active_group_ids <- grouping_single$active_ids
+
+  grouping_multi <- grouping_controller(
+    input, output, session, open_id = "open_grouping_modalMulti", end = "_multi", mid = "multi_",
+    samples = function() sample_names(safely(readMPData())$data),
+    title = "Configure Biological Replicates (Multiple Plates)", placeholder = "e.g. Wildtype-Group"
+  )
+  confirmedGroupingMulti <- grouping_multi$confirmed
+  active_group_ids_multi <- grouping_multi$active_ids
+
+
+  
+  # --- Reference gene finder (geNorm, NormFinder or BestKeeper; calculation in analysis.R) ---
+
+  # candidate genes = genes left after filtering
   observe({
-    new_ids <- setdiff(active_group_ids_multi(), observed_group_ids_multi)
-    observed_group_ids_multi <<- c(observed_group_ids_multi, new_ids)
-    for (new_id in new_ids) {
-      local({
-        id <- new_id
-        observeEvent(input[[paste0("remove_grp_btn_multi_", id)]], {
-          removeUI(selector = paste0("#group_container_multi_", id))
-          active_group_ids_multi(active_group_ids_multi()[active_group_ids_multi() != id])
-        }, ignoreInit = TRUE)
-      })
-    }
-  })
-  
-  
-  
-  #Reference Gene Finder
-  # 1. Dynamische Auswahl der Reference-Genes Single Plate
-  observe({
-    # Wir nehmen die Daten nach dem Filtering
     info <- safely(setData())
     req(info)
-    available_genes <- sort(unique(as.character(info$data$Gene)))
-    
-    updateVirtualSelect("ref_candidates", choices = available_genes)
+    updateVirtualSelect("ref_candidates", choices = sort(unique(as.character(info$data$Gene))))
   })
-  
-  # Dynamische Auswahl der Reference-Genes Multi Plate
   observe({
     info <- safely(multiData2())
     req(info)
-    # Wir nehmen die Gene aus dem bereinigten Multi-Plate Datensatz
-    available_genes <- sort(unique(as.character(info$SamplesNoIPCs$Gene)))
-    updateVirtualSelect("ref_candidates_multi", choices = available_genes)
+    updateVirtualSelect("ref_candidates_multi", choices = sort(unique(as.character(info$SamplesNoIPCs$Gene))))
   })
-  
-  
-  # 2. Berechnung Triggern Single Plate
-  validationResults <- eventReactive(input$run_val_btn, {
-    req(input$ref_candidates)
-    
-    # 1. Daten holen & Filtern
-    plot_data <- setData()$data %>%
-      filter(Gene %in% input$ref_candidates) %>%
-      group_by(Sample, Gene) %>%
-      summarise(Ct = mean(Ct, na.rm = TRUE), .groups = "drop")
-    
-    # 2. In Matrix-Format bringen
-    wide_df <- plot_data %>%
-      pivot_wider(names_from = Gene, values_from = Ct)
-    
-    # Umwandlung in Matrix: Erste Spalte (Sample) als Row-Names nutzen
-    ct_mat <- as.matrix(wide_df[, -1]) # Alles außer der ersten Spalte
-    rownames(ct_mat) <- wide_df$Sample  # Die erste Spalte als Rownames setzen
-    
-    # 3. Algorithmus ausführen
-    withProgress(message = 'Calculating Stability...', value = 0.5, {
-      res <- run_genorm_logic(ct_mat)
+
+  run_stability <- function(data, candidates, method, message) {
+    method <- or_default(method, "geNorm")
+    # NormFinder looks at the single biological samples and their groups (normfinder_input() in analysis.R)
+    nf <- if (identical(method, "NormFinder")) normfinder_input(data, candidates)
+    ct_mat <- if (is.null(nf)) candidate_matrix(data, candidates) else nf$matrix
+    withProgress(message = message, value = 0.5, {
+      res <- stability_ranking(ct_mat, method, groups = nf$groups)
       setProgress(1)
     })
-    
-    return(res)
-  })
-  
-  # Plot für die Stabilität
-  output$ref_stability_plot <- renderGirafe({
-    res <- validationResults()
-    req(res)
-    
-    p <- ggplot(res, aes(x = reorder(Gene, M), y = M, fill = M,
-                         tooltip = paste0("<b>", Gene, "</b><br>M value: ", round(M, 4), "<br>Rank: ", Rank),
-                         data_id = Gene)) +
-      geom_bar_interactive(stat = "identity", alpha = 0.8) +
-      scale_fill_gradient(low = "#2ecc71", high = "#e74c3c") +
-      theme_minimal() +
-      labs(x = "Candidate Genes", y = "geNorm M value (lower = more stable)",
-           title = "geNorm Ranking") +
-      theme(axis.text.x = element_text(angle = 45, hjust = 1))
+    res
+  }
 
-    qrat_girafe(p, width_svg = 7, height_svg = 5)
+  validationResults <- eventReactive(input$run_val_btn, {
+    req(input$ref_candidates)
+    run_stability(setData()$data, input$ref_candidates, input$ref_method, "Calculating Stability...")
   })
-  
-  # 3. Output: Ranking Tabelle
-  output$ref_ranking_table <- renderDT({
-    res <- validationResults()
-    req(res)
-    
-    datatable(res, 
-              extensions = c("Buttons"),
-              options = list(
-                dom = 'tB', # 't' für Tabelle, 'B' für Buttons
-                buttons = c('copy', 'csv', 'excel'),
-                pageLength = 15
-              ), 
-              rownames = FALSE) %>%
-      formatRound("M", 3)
-  }) 
-  
-  
-  ##Reference Gene Finder Multiplate
+
   validationResultsMulti <- eventReactive(input$run_val_btn_multi, {
     req(multiData2())
     candidates <- input$ref_candidates_multi
     req(candidates)
-    
-    # bei aktiver IPC-Kalibrierung die kalibrierten Cq-Werte (wie in ddCq/limma), sonst die unkalibrierten
+
+    # with inter-plate calibration the calibrated Cq values (as in ddCq/limma), otherwise the uncalibrated
     raw_df <- multiData2()$SamplesCalibrated
     num_plates <- length(unique(raw_df$PlateNumber))
-    
-    # --- PRÜFUNG: Gene auf allen Platten vorhanden ---
+
+    # genes that were not measured on every plate
     gene_presence <- raw_df %>%
       filter(Gene %in% candidates) %>%
       group_by(Gene) %>%
       summarise(n_plates = n_distinct(PlateNumber))
-    
-    incomplete_genes <- gene_presence %>% 
-      filter(n_plates < num_plates) %>% 
-      pull(Gene)
-    
+    incomplete_genes <- gene_presence %>% filter(n_plates < num_plates) %>% pull(Gene)
     if (length(incomplete_genes) > 0) {
       showModal(modalDialog(
         title = "Warning: Incomplete Gene Data",
@@ -2742,115 +1604,78 @@ server <- function(input, output, session) {
         footer = modalButton("I understand")
       ))
     }
-    
-    # --- EIGENTLICHE BERECHNUNG ---
-    plot_data <- raw_df %>%
-      filter(Gene %in% candidates) %>%
-      group_by(Sample, Gene) %>%
-      summarise(Ct = mean(Ct, na.rm = TRUE), .groups = "drop")
-    
-    # Pivot & Matrix
-    wide_df <- plot_data %>%
-      pivot_wider(names_from = Gene, values_from = Ct)
-    
-    ct_mat <- as.matrix(wide_df[, -1])
-    rownames(ct_mat) <- wide_df$Sample
-    
-    withProgress(message = 'Calculating Multi-Plate Stability...', value = 0.5, {
-      res <- run_genorm_logic(ct_mat)
-      setProgress(1)
-    })
 
-    # Abdeckung hinzufügen
-    coverage <- gene_presence %>% 
+    res <- run_stability(raw_df, candidates, input$ref_method_multi, "Calculating Multi-Plate Stability...")
+    coverage <- gene_presence %>%
       mutate(Coverage = paste0(round((n_plates / num_plates) * 100), "%")) %>%
       select(Gene, Coverage)
-    
-    res <- res %>% left_join(coverage, by = "Gene")
-    
-    return(res)
+    res %>% left_join(coverage, by = "Gene")
   })
-  
-  
-  
+
+  # column with the stability value: M (geNorm), Stability (NormFinder) or SD (BestKeeper)
+  stability_column <- function(res) intersect(c("M", "Stability", "SD"), names(res))[1]
+
+  output$ref_stability_plot <- renderGirafe({
+    res <- validationResults()
+    req(res)
+    stability_plot(res, "Reference Gene Ranking", value = stability_column(res))
+  })
   output$ref_stability_plot_multi <- renderGirafe({
     res <- validationResultsMulti()
     req(res)
-    
-    # Wir erstellen den Plot analog zum Single-Plate Plot, fügen aber die Coverage-Information hinzu.
-    p <- ggplot(res, aes(x = reorder(Gene, M), y = M, fill = M,
-                         tooltip = paste0("<b>", Gene, "</b>",
-                                          "<br>M value: ", round(M, 4),
-                                          "<br>Plate Coverage: ", Coverage),
-                         data_id = Gene)) +
-      geom_bar_interactive(stat = "identity", alpha = 0.8) +
-      # Farbskala: Grün (stabil) zu Rot (instabil)
-      scale_fill_gradient(low = "#2ecc71", high = "#e74c3c") +
-      theme_minimal() +
-      labs(x = "Candidate Genes", 
-           y = "geNorm M value (lower = more stable)",
-           title = "Multi-Plate geNorm Ranking") +
-      theme(axis.text.x = element_text(angle = 45, hjust = 1),
-            legend.position = "none")
-    
-    qrat_girafe(p, width_svg = 7, height_svg = 5)
+    stability_plot(res, "Multi-Plate Reference Gene Ranking", value = stability_column(res))
   })
-  
-  output$ref_ranking_table_multi <- renderDT({
+
+  # the ranking: a short table (one row per candidate), shown completely, with the export menu of all tables
+  ranking_table <- function(res) {
+    datatable(res, extensions = c("Buttons"), rownames = FALSE,
+              options = list(dom = "Bt", paging = FALSE, buttons = table_options()$buttons[1])) %>%
+      formatRound(intersect(c("M", "Stability", "SD", "CV", "r"), names(res)), 3)
+  }
+  output$ref_ranking_table <- renderDT(server = FALSE, {
+    res <- validationResults()
+    req(res)
+    ranking_table(res)
+  })
+  output$ref_ranking_table_multi <- renderDT(server = FALSE, {
     res <- validationResultsMulti()
     req(res)
-    
-    datatable(res, rownames = FALSE) %>%
-      formatRound("M", 3) %>%
-      formatStyle(
-        'Coverage',
-        color = styleEqual("100%", "green", "red"),
-        fontWeight = styleEqual("100%", "normal", "bold")
-      )
+    ranking_table(res) %>%
+      formatStyle("Coverage", color = styleEqual("100%", "green", "red"),
+                  fontWeight = styleEqual("100%", "normal", "bold"))
   })
-  
-  
-  
-  
-  # --- NORMFINDER LOGIK ---
-  
-  # --- geNorm (Vandesompele et al. 2002, umgesetzt in ctrlGene) ---
-  # ct_matrix: Zeilen = Proben, Spalten = Kandidatengene (mittlere Cq je Probe).
-  # Rückgabe: Gene, M (geNorm-Stabilitätswert, kleiner = stabiler), Rank (das stabilste Paar teilt Rang 1)
-  run_genorm_logic <- function(ct_matrix) {
-    # geNorm vergleicht Gene paarweise über alle Proben und braucht daher vollständige Proben
-    ct_matrix <- ct_matrix[stats::complete.cases(ct_matrix), , drop = FALSE]
-    validate(
-      need(ncol(ct_matrix) >= 2, "geNorm needs at least two candidate genes."),
-      need(nrow(ct_matrix) >= 2, "geNorm needs at least two samples with values for all candidate genes.")
-    )
-    res <- ctrlGene::geNorm(ct_matrix, ctVal = TRUE)
-    # ctrlGene listet die schrittweise ausgeschlossenen Gene (instabilstes zuerst) und zuletzt das stabilste Paar
-    # ("A-B"); das Paar wird über die Spaltennamen bestimmt, damit Gennamen mit "-" kein Problem sind
-    singles <- as.character(res$Genes[-nrow(res)])
-    pair <- setdiff(colnames(ct_matrix), singles)
-    m_pair <- res$Avg.M[nrow(res)]
-    m_singles <- rev(res$Avg.M[-nrow(res)])
-    data.frame(
-      Gene = c(pair, rev(singles)),
-      M = c(rep(m_pair, length(pair)), m_singles),
-      Rank = c(rep(1L, length(pair)), seq_along(singles) + 1L)
-    )
+
+  ## hint what to do while there is no ranking; hidden when a ranking or a message of the algorithm is shown
+  finder_hint <- function(result) {
+    renderUI({
+      # req() stops without a message (nothing run yet, no candidates); validate() carries the message of
+      # the algorithm, which the table shows
+      waiting <- tryCatch({ result(); FALSE },
+                          error = function(e) inherits(e, "shiny.silent.error") && !nzchar(conditionMessage(e)))
+      if (!waiting) return(NULL)
+      div(class = "text-muted text-center py-4", bsicons::bs_icon("list-check"), tags$b(" No ranking yet. "),
+          "Select the candidate genes in the sidebar (at least three) and click ", tags$i("Run Validation"), ".")
+    })
   }
-  
+  output$ref_hint_table <- finder_hint(validationResults)
+  output$ref_hint_plot <- finder_hint(validationResults)
+  output$ref_hint_table_multi <- finder_hint(validationResultsMulti)
+  output$ref_hint_plot_multi <- finder_hint(validationResultsMulti)
+
+
   
   #Reference Gene Finder Apply Button Single Plate
   observeEvent(input$apply_best_ref, {
     res <- safely(validationResults())
     req(res)
     
-    # Nimm die Top 2 Gene
+    # the two most stable genes
     best_genes <- res$Gene[1:2]
     
-    # Update das Haupt-Input für Referenzgene (aus dem Analyse-Tab)
+    # update the input for the reference genes (analysis tabs)
     updateVirtualSelect("Refs", selected = best_genes)
     
-    showNotification(paste("Applied", paste(best_genes, collapse = ", "), "as reference genes."), type = "message")
+    notify(paste("Applied", paste(best_genes, collapse = ", "), "as reference genes."), type = "message")
   }) 
   
   #Reference Gene Finder Apply Button Multi Plate
@@ -2858,13 +1683,13 @@ server <- function(input, output, session) {
     res <- safely(validationResultsMulti())
     req(res)
     
-    # Die Top 2 stabilsten Gene
+    # the two most stable genes
     best_genes <- res$Gene[1:2]
     
-    # Update das VirtualSelect im Multi-Plate Tab
+    # update the select input of the multi-plate workflow
     updateVirtualSelect("RefsM", selected = best_genes)
     
-    showNotification(
+    notify(
       paste("Multi-Plate: Applied", paste(best_genes, collapse = ", "), "as reference genes."), 
       type = "message"
     )
@@ -2872,43 +1697,19 @@ server <- function(input, output, session) {
   
   
   
-  # Erklärung des Reference Finders (Single und Multi Plate)
-  genorm_description <- function() {
-    tagList(
-      tags$h5("geNorm Algorithm", style = "color: #2c3e50;"),
-      tags$p("geNorm ranks candidate reference genes by their expression stability across all samples."),
 
-      tags$div(
-        style = "background-color: #f8f9fa; border-left: 5px solid #2ecc71; padding: 15px; margin: 10px 0;",
-        tags$b("Interpretation:"),
-        tags$ul(
-          tags$li(tags$b("M value:"), " average pairwise variation of a gene with all other candidate genes."),
-          tags$li(tags$b("Rule of Thumb:"), " A lower M value indicates higher expression stability."),
-          tags$li("Values ", tags$b("< 0.5"), " are generally considered stable in homogeneous samples (up to 1 in heterogeneous samples).")
-        )
-      ),
-
-      tags$h6("How it works:"),
-      tags$p("For every candidate, geNorm computes the standard deviation of its log-ratios with each other candidate across the samples; the mean of these values is the M value. The least stable gene is removed step by step and M is recalculated, until the two most stable genes remain (shared rank 1). The calculation uses the mean Cq per sample and gene; samples without a value for all candidate genes are skipped."),
-
-      tags$hr(),
-
-      tags$div(
-        style = "font-size: 0.85rem; color: #7f8c8d;",
-        tags$p(tags$i("Reference: Vandesompele J, De Preter K, Pattyn F, et al. Accurate normalization of real-time quantitative RT-PCR data by geometric averaging of multiple internal control genes. Genome Biol. 2002;3(7):research0034."))
-      )
-    )
+  method_description <- function(method) {
+    switch(or_default(method, "geNorm"), BestKeeper = bestkeeper_description(), NormFinder = normfinder_description(), genorm_description())
   }
+  output$algo_description <- renderUI(method_description(input$ref_method))
 
-  output$algo_description <- renderUI(genorm_description())
-
-  output$algo_description_multi <- renderUI(genorm_description())
+  output$algo_description_multi <- renderUI(method_description(input$ref_method_multi))
   
   
   
   
   
-  #Info-Box zu IPC
+  #Info box for IPC
   output$ipc_info_text <- renderUI({
     tagList(
       tags$h6("The Ct-Shift Principle"),
@@ -2931,83 +1732,312 @@ server <- function(input, output, session) {
   
   
   
-  #Plot Export Download Handler
-  create_qPCR_downloadHandler <- function(input, data_reactive, type_suffix, col_name, err_name, y_lab) {
+  ####
+  # Report and saved settings (builders in report.R)
+  ####
+
+  app_version <- tryCatch(as.character(utils::packageVersion("qRAT")), error = function(e) "")
+  text_or_none <- function(x) if (length(x) == 0) "none" else paste(x, collapse = ", ")
+  describe_groups <- function(groups) {
+    if (length(groups) == 0) return("none")
+    paste(vapply(groups, function(g) paste0(g$name, " = ", paste(g$samples, collapse = " + ")), character(1)), collapse = "; ")
+  }
+  describe_efficiencies <- function(eff) if (length(eff) == 0) "100 % for all genes" else paste0(names(eff), " ", eff, " %", collapse = ", ")
+  describe_filter <- function(rules, excluded) {
+    paste(c(
+      if (is.null(rules$cq_range)) "Cq range: off" else sprintf("Cq %s to %s", rules$cq_range[1], rules$cq_range[2]),
+      if (is.null(rules$max_sd)) "replicate SD: off" else sprintf("replicate SD up to %s", rules$max_sd),
+      sprintf("at least %d valid replicate(s) per sample and gene", rules$min_valid),
+      sprintf("%d well(s) excluded by hand", length(excluded))
+    ), collapse = "; ")
+  }
+  # wells with a Cq value that the filter removed ("No Cq value" is not a removal)
+  removed_count <- function(removed) if (is.null(removed)) 0 else sum(removed$Reason != "No Cq value")
+  # groups of replicates that need a look, for the report
+  flagged_groups <- function(overview) {
+    flagged <- overview[overview$Status != "OK", , drop = FALSE]
+    flagged$Status <- as.character(flagged$Status)
+    flagged %>% rename(any_of(c(Plate = "PlateNumber", "Mean Cq" = "Mean")))
+  }
+  describe_statistics <- function(comp_type, single, paired, adjust, test = "limma", matched = FALSE) {
+    comparison <- if (identical(comp_type, "Single Comparison")) paste("all samples against", single) else paste("paired:", text_or_none(paired))
+    paste0(test_label(test, matched), "; ", comparison, "; p-value adjustment: ", or_default(adjust, "BH"))
+  }
+  # tables as shown in the app
+  dcq_table <- function(x) x %>% rename(dCq = dCt, dCq.sd = dCt.sd, dCq.sem = dCt.sem, RQ = expr, RQ.sd = expr.sd, RQ.sem = expr.sem)
+  ddcq_table <- function(x) x %>% rename(ddCq = ddCt, ddCq.sd = ddCt.sd, ddCq.sem = ddCt.sem)
+  describe_basis <- function(basis) {
+    if (identical(basis, "biological")) {
+      "biological replicates: dCq of every biological replicate (target minus the reference of the same sample); SD, SEM and statistics describe the variation between them"
+    } else {
+      "technical replicates only: SD, SEM and statistics describe the measurement precision of this experiment, not the variation between biological samples"
+    }
+  }
+  export_plot <- function(prepared, input_type) {
+    d <- safely(prepared())
+    if (is.null(d)) return(NULL)
+    safely(render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = input_type,
+                            export_mode = TRUE, points = d$points))
+  }
+
+  # content: function returning the arguments of report_page() (title, parameters, tables, plots, app_version)
+  report_handler <- function(name, content) {
     downloadHandler(
-      filename = function() {
-        # Nutzt das Format-Input aus der Sidebar (z.B. input$plot_format_dCq)
-        format <- input[[paste0("plot_format_", type_suffix)]] %||% "png"
-        paste0("qPCR_", type_suffix, "_Plot_", Sys.Date(), ".", format)
-      },
+      filename = function() paste0("qRAT_report_", name, "_", Sys.Date(), ".html"),
+      content = function(file) htmltools::save_html(do.call(report_page, content()), file)
+    )
+  }
+
+  report_single <- function() {
+    info <- setData()
+    res <- resultDdct()
+    validate(need(!is.null(info) && !is.null(res), "No results yet: load data and choose reference gene(s) and a calibrator."))
+    stats <- safely(calLimma())
+    global <- safely(globalTest())
+    list(
+      title = "Single Plate Analysis",
+      parameters = list(
+        "File" = single_file()$name,
+        "Samples excluded as controls (NTC/RT-)" = text_or_none(input$NTC_Input),
+        "Filtering" = describe_filter(filter_settings(workflow_ids$single), excluded_rows()),
+        "Wells removed by the filter" = removed_count(info$badReplicates),
+        "Wells without a Cq value" = sum(info$badReplicates$Reason == "No Cq value"),
+        "Biological replicate groups" = if (isTRUE(input$groupSamples)) describe_groups(confirmedGrouping()) else "none",
+        "Replicates" = describe_basis(res$basis),
+        "Primer efficiencies" = describe_efficiencies(efficiencies()),
+        "Reference gene(s)" = input$Refs,
+        "Calibrator (control)" = input$Mock,
+        "Statistics" = describe_statistics(input$compType, input$Comps, listOfCompsMultiple(), input$adjustMethod, input$statTest, input$matchedSamples)
+      ),
+      tables = c(
+        list("dCq and relative quantity" = dcq_table(res$absolute), "ddCq and fold change" = ddcq_table(res$relative)),
+        if (!is.null(stats)) stats::setNames(list(limma_display(stats)), paste0("Statistics (", attr(stats, "test") %||% "limma", ")")),
+        if (!is.null(global$table)) stats::setNames(list(global_display(global$table, global$statistic)), paste0("Global test over all samples (", global$method, ")")),
+        list("Wells not used" = info$badReplicates %>% select(Well, Sample, Gene, Cq, Reason),
+             "Replicate groups that need a look" = flagged_groups(info$overview))
+      ),
+      plots = list("Relative dCq" = export_plot(prepared_dCq_data, "dCq"), "Relative ddCq" = export_plot(prepared_ddCq_data, "ddCq")),
+      app_version = app_version
+    )
+  }
+  output$download_report <- report_handler("single_plate", report_single)
+
+  report_multi <- function() {
+    info <- multiData()
+    res <- resultDdctMulti()
+    validate(need(!is.null(info) && !is.null(res), "No results yet: load data and choose reference gene(s) and a calibrator."))
+    stats <- safely(calLimmaMulti())
+    global <- safely(globalTestMulti())
+    factors <- if (isTRUE(input$Id027)) safely(extractIPCs())$CalibrationFactors
+    list(
+      title = "Multiple Plate Analysis",
+      parameters = list(
+        "Files (plate 1, 2, ...)" = multiPlateUpload()$plate_names %||% multi_files()$name,
+        "Samples excluded as controls (NTC/RT-)" = text_or_none(input$NTC_Input_MP),
+        "Filtering" = describe_filter(filter_settings(workflow_ids$multi), excluded_rows_MP()),
+        "Wells removed by the filter" = removed_count(info$badReplicates),
+        "Wells without a Cq value" = sum(info$badReplicates$Reason == "No Cq value"),
+        "Inter-plate calibration" = if (isTRUE(input$Id027)) paste("calibrator sample", input$IPC) else "not used",
+        "Biological replicate groups" = if (isTRUE(input$groupSamplesMulti)) describe_groups(confirmedGroupingMulti()) else "none",
+        "Replicates" = describe_basis(res$basis),
+        "Primer efficiencies" = describe_efficiencies(efficienciesMulti()),
+        "Reference gene(s)" = input$RefsM,
+        "Calibrator (control)" = input$MockM,
+        "Statistics" = describe_statistics(input$compTypeM, input$CompsM, listOfCompsMultipleM(), input$adjustMethodMulti, input$statTestMulti, input$matchedSamplesMulti)
+      ),
+      tables = c(
+        list("dCq and relative quantity" = dcq_table(res$multiAbsolute), "ddCq and fold change" = ddcq_table(res$multiRelative)),
+        if (!is.null(stats)) stats::setNames(list(limma_display(stats)), paste0("Statistics (", attr(stats, "test") %||% "limma", ")")),
+        if (!is.null(global$table)) stats::setNames(list(global_display(global$table, global$statistic)), paste0("Global test over all samples (", global$method, ")")),
+        if (!is.null(factors)) list("Inter-plate calibration factors" = factors %>% rename(Plate = PlateNumber, Offset = Mean)),
+        list("Wells not used" = info$badReplicates %>% select(PlateNumber, Well, Sample, Gene, Cq, Reason) %>% rename(Plate = PlateNumber),
+             "Replicate groups that need a look" = flagged_groups(info$overview))
+      ),
+      plots = list("Relative dCq" = export_plot(prepared_MultiAbs_data, "Multi"), "Relative ddCq" = export_plot(prepared_MultiRel_data, "DDCtMulti")),
+      app_version = app_version
+    )
+  }
+  output$download_reportMulti <- report_handler("multi_plate", report_multi)
+
+  # Settings file (JSON): the inputs of the workflow plus manual exclusions, groups and efficiencies.
+  #   w:     entry of workflow_ids (ui.R);  sfx: id suffix of save_settings / load_settings / load_settings_start
+  #   files: reactive with the files being analysed
+  #   state: reactiveVals excluded, grouping, efficiencies
+  # Returns the function that writes the settings file.
+  settings_controller <- function(w, sfx, files, state) {
+    kinds <- settings_inputs(w)
+    workflow <- if (w$multi) "multi" else "single"
+
+    write_settings <- function(file) {
+      values <- lapply(stats::setNames(names(kinds), names(kinds)), function(id) {
+        v <- input[[id]]
+        if (is.null(v)) character(0) else v
+      })
+      jsonlite::write_json(list(
+        app = "qRAT", format = 2, workflow = workflow, saved = format(Sys.time(), "%Y-%m-%d %H:%M"),
+        files = as.list(files()$name), inputs = values,
+        excluded_rows = as.list(as.integer(state$excluded())),
+        grouping = state$grouping(), efficiencies = as.list(state$efficiencies())
+      ), file, auto_unbox = TRUE, pretty = TRUE, null = "null")
+    }
+    output[[paste0("save_settings", sfx)]] <- downloadHandler(
+      filename = function() paste0("qRAT_settings_", workflow, "_", Sys.Date(), ".json"),
+      content = write_settings
+    )
+
+    # one notice at a time about loading settings: the next one replaces the one on screen
+    settings_note <- paste0("settings_note", sfx)
+    load_settings <- function(path) {
+      saved <- tryCatch(jsonlite::read_json(path, simplifyVector = FALSE), error = function(e) NULL)
+      if (is.null(saved) || !identical(saved$app, "qRAT") || !identical(saved$workflow, workflow)) {
+        notify(paste0("This is not a qRAT settings file for the ", workflow, " plate workflow."), type = "error", id = settings_note)
+        return()
+      }
+      if (is.null(files())) {
+        notify("Load the data first, then the settings.", type = "warning", id = settings_note)
+        return()
+      }
+
+      # settings files with the old filter modes are translated to the filter rules:
+      # "auto" = both rules without the wells excluded by hand, "manual" = the excluded wells only
+      old_mode <- unlist(saved$inputs[[w$old_filter_mode]])
+      if (length(old_mode) == 1 && is.null(saved$inputs[[w$use_cq]])) {
+        saved$inputs[[w$use_cq]] <- saved$inputs[[w$use_sd]] <- identical(old_mode, "auto")
+        saved$inputs[[w$min_reps]] <- "1"
+        if (identical(old_mode, "auto")) saved$excluded_rows <- list()
+      }
+
+      # 1. state that changes the data: exclusions, groups, efficiencies
+      state$excluded(as.numeric(unlist(saved$excluded_rows)))
+      groups <- lapply(saved$grouping, function(g) list(name = g$name, samples = as.character(unlist(g$samples))))
+      state$grouping(if (length(groups) > 0) groups else NULL)
+      state$efficiencies(unlist(saved$efficiencies) %||% numeric(0))
+
+      # 2. inputs: set and remembered, so that choices sent again (e.g. sample names after grouping) keep the saved selection
+      values <- saved$inputs[intersect(names(saved$inputs), names(kinds))]
+      for (id in names(values)) {
+        restored_values[[id]] <<- as.character(unlist(values[[id]]))
+        apply_setting(session, id, kinds[[id]], values[[id]])
+      }
+
+      same_files <- identical(as.character(unlist(saved$files)), as.character(files()$name))
+      notify(
+        if (same_files) "Settings loaded." else
+          paste0("Settings loaded. They were saved for other file(s) (", paste(unlist(saved$files), collapse = ", "),
+                 "): manual exclusions refer to row numbers and may not fit this data."),
+        type = if (same_files) "message" else "warning", duration = if (same_files) 5 else 15, id = settings_note
+      )
+    }
+    # two places to load from: at the start, below the import (Raw Data), and next to Save Settings (result tabs)
+    lapply(paste0(c("load_settings", "load_settings_start"), sfx), function(id) {
+      observeEvent(input[[id]], load_settings(input[[id]]$datapath))
+    })
+
+    # new data: the selections of a loaded settings file are dropped
+    observeEvent(files(), {
+      for (id in names(kinds)) restored_values[[id]] <<- NULL
+    }, priority = 10)
+
+    write_settings
+  }
+  write_settings_single <- settings_controller(workflow_ids$single, "", single_file,
+                      list(excluded = excluded_rows, grouping = confirmedGrouping, efficiencies = efficiencies))
+  write_settings_multi <- settings_controller(workflow_ids$multi, "Multi", multi_files,
+                      list(excluded = excluded_rows_MP, grouping = confirmedGroupingMulti, efficiencies = efficienciesMulti))
+
+
+  # --- Export of the result plots ---
+  # type_suffix = suffix of the export inputs in the sidebar (plot_format_*, plot_w_*, plot_h_*, plot_res_*, plot_preset_*)
+  export_number <- function(id, default) { v <- input[[id]]; if (is.null(v) || is.na(v) || v <= 0) default else v }
+  save_result_plot <- function(file, d, type_suffix, fmt) {
+    height <- export_number(paste0("plot_h_", type_suffix), 5)
+    p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = type_suffix, export_mode = TRUE,
+                          points = d$points, plot_height = height)
+    ggsave(filename = file, plot = p, device = fmt, units = "in",
+           width = export_number(paste0("plot_w_", type_suffix), 7), height = height,
+           dpi = 100 * export_number(paste0("plot_res_", type_suffix), 3))
+  }
+  create_qPCR_downloadHandler <- function(data_reactive, type_suffix) {
+    downloadHandler(
+      filename = function() paste0("qPCR_", type_suffix, "_Plot_", Sys.Date(), ".", or_default(input[[paste0("plot_format_", type_suffix)]], "png")),
       content = function(file) {
         req(data_reactive())
-        d <- data_reactive() # Das ist jetzt unsere Liste von oben
-        
-        p_static <- render_qPCR_plot(
-          df = d$plot_df,
-          stats_df = d$stats,
-          PlotDataCol = d$col_val, # Nimmt dynamisch dCq oder RQ
-          PlotDataError = d$err_col,
-          yTitle = d$ylab,
-          input_type = type_suffix,
-          export_mode = TRUE 
-        )
-        
-        # Export-Parameter dynamisch abgreifen
-        w   <- input[[paste0("plot_w_", type_suffix)]] %||% 7
-        h   <- input[[paste0("plot_h_", type_suffix)]] %||% 5
-        res_scale <- input[[paste0("plot_res_", type_suffix)]] %||% 3
-        fmt <- input[[paste0("plot_format_", type_suffix)]] %||% "png"
-        
-        ggsave(
-          filename = file,
-          plot = p_static,
-          device = fmt,
-          width = w,
-          height = h,
-          units = "in",
-          dpi = 100 * res_scale
-        )
+        save_result_plot(file, data_reactive(), type_suffix, or_default(input[[paste0("plot_format_", type_suffix)]], "png"))
       }
     )
   }
-  
-  # 1. Single Plate dCq
-  output$download_plot_dCq <- create_qPCR_downloadHandler(
-    input, 
-    prepared_dCq_data, # Das neue Zwischen-Reactive!
-    "dCq", 
-    NULL, NULL, NULL   # Diese 3 sind jetzt NULL, da sie aus 'd' kommen
+  # the values behind a plot (see plot_values() in analysis.R)
+  plot_data_handler <- function(data_reactive, type_suffix) {
+    downloadHandler(
+      filename = function() paste0("qPCR_", type_suffix, "_Plot_Data_", Sys.Date(), ".csv"),
+      content = function(file) {
+        req(data_reactive())
+        utils::write.csv(plot_values(data_reactive()), file, row.names = FALSE)
+      }
+    )
+  }
+  # a journal figure size sets width and height (inches)
+  lapply(c("dCq", "ddCq", "Multi", "DDCtMulti"), function(type_suffix) {
+    observeEvent(input[[paste0("plot_preset_", type_suffix)]], {
+      size <- figure_sizes[[input[[paste0("plot_preset_", type_suffix)]]]]
+      if (is.null(size)) return()
+      updateNumericInput(session, paste0("plot_w_", type_suffix), value = round(size[1] / 25.4, 2))
+      updateNumericInput(session, paste0("plot_h_", type_suffix), value = round(size[2] / 25.4, 2))
+    }, ignoreInit = TRUE)
+  })
+
+  output$download_plot_dCq      <- create_qPCR_downloadHandler(prepared_dCq_data, "dCq")
+  output$download_plot_ddCq     <- create_qPCR_downloadHandler(prepared_ddCq_data, "ddCq")
+  output$download_plot_MultiAbs <- create_qPCR_downloadHandler(prepared_MultiAbs_data, "Multi")
+  output$download_plot_MultiRel <- create_qPCR_downloadHandler(prepared_MultiRel_data, "DDCtMulti")
+  output$download_plot_dCq_data      <- plot_data_handler(prepared_dCq_data, "dCq")
+  output$download_plot_ddCq_data     <- plot_data_handler(prepared_ddCq_data, "ddCq")
+  output$download_plot_MultiAbs_data <- plot_data_handler(prepared_MultiAbs_data, "Multi")
+  output$download_plot_MultiRel_data <- plot_data_handler(prepared_MultiRel_data, "DDCtMulti")
+
+  # --- Everything in one ZIP file: report, settings, tables (csv), both result plots (pdf, png) and their data ---
+  #   content:  function returning the report content (see report_single());  settings: writer of the settings file
+  #   plots:    list(<file name> = list(data = prepared plot data, suffix = suffix of the export inputs))
+  #   extra:    function returning further tables (name = data.frame), e.g. the raw data
+  results_bundle <- function(dir, content, settings, plots, extra) {
+    file_name <- function(title) gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(title)))
+    info <- content()
+    htmltools::save_html(do.call(report_page, info), file.path(dir, "report.html"))
+    settings(file.path(dir, "settings.json"))
+    tables <- c(info$tables, extra())
+    for (title in names(tables)) utils::write.csv(tables[[title]], file.path(dir, paste0("table_", file_name(title), ".csv")), row.names = FALSE)
+    for (name in names(plots)) {
+      d <- safely(plots[[name]]$data())
+      if (is.null(d)) next
+      for (fmt in c("pdf", "png")) safely(save_result_plot(file.path(dir, paste0("plot_", name, ".", fmt)), d, plots[[name]]$suffix, fmt))
+      utils::write.csv(plot_values(d), file.path(dir, paste0("plot_", name, "_data.csv")), row.names = FALSE)
+    }
+    list.files(dir, recursive = TRUE)
+  }
+  bundle_handler <- function(name, ...) {
+    downloadHandler(
+      filename = function() paste0("qRAT_results_", name, "_", Sys.Date(), ".zip"),
+      content = function(file) {
+        dir <- tempfile("qRAT_results_")
+        dir.create(dir)
+        on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+        files <- results_bundle(dir, ...)
+        zip::zip(file, files = files, root = dir)
+      }
+    )
+  }
+  replicate_table <- function(res) {
+    rbind(data.frame(Scale = "dCq", res$units_abs, stringsAsFactors = FALSE), data.frame(Scale = "ddCq", res$units_rel, stringsAsFactors = FALSE))
+  }
+  output$download_all <- bundle_handler(
+    "single_plate", report_single, write_settings_single,
+    list(dcq = list(data = prepared_dCq_data, suffix = "dCq"), ddcq = list(data = prepared_ddCq_data, suffix = "ddCq")),
+    function() list("Raw data" = readSinglePlateData()$data %>% rename(Replicate = rp.num, Cq = Ct), "Replicate values" = replicate_table(resultDdct()))
   )
-  
-  # 2. Single Plate ddCq
-  output$download_plot_ddCq <- create_qPCR_downloadHandler(
-    input = input, 
-    data_reactive = prepared_ddCq_data, 
-    type_suffix = "ddCq", 
-    col_name = NULL, 
-    err_name = NULL, 
-    y_lab = NULL
-  )
-  
-  # 3. Multi Plate (dCq)
-  output$download_plot_MultiAbs <- create_qPCR_downloadHandler(
-    input = input, 
-    data_reactive = prepared_MultiAbs_data, 
-    type_suffix = "Multi", # Prüfe ob deine Export-IDs im UI auch "plot_w_Multi" etc. heißen
-    col_name = NULL, 
-    err_name = NULL, 
-    y_lab = NULL
-  )
-  
-  # 4. Multi Plate Relative (ddCq)
-  output$download_plot_MultiRel <- create_qPCR_downloadHandler(
-    input = input, 
-    data_reactive = prepared_MultiRel_data, 
-    type_suffix = "DDCtMulti", # WICHTIG: Muss zu den UI-IDs passen (z.B. plot_w_DDCtMulti)
-    col_name = NULL, 
-    err_name = NULL, 
-    y_lab = NULL
+  output$download_allMulti <- bundle_handler(
+    "multi_plate", report_multi, write_settings_multi,
+    list(dcq = list(data = prepared_MultiAbs_data, suffix = "Multi"), ddcq = list(data = prepared_MultiRel_data, suffix = "DDCtMulti")),
+    function() list("Raw data" = readMPData()$data %>% rename(Plate = PlateNumber, Replicate = rp.num, Cq = Ct), "Replicate values" = replicate_table(resultDdctMulti()))
   )
   
   

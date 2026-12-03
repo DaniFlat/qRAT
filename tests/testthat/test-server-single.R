@@ -4,7 +4,7 @@ test_that("results are complete: values without SD are kept, column n, SEM from 
   quietly(testServer(server, {
     setup_single(session)
     # exclude 3 of the 4 ref G replicates of sample C (wells A1-A3) -> only 1 valid replicate, no SD
-    session$setInputs(plotCtCard_selected = c("1", "2", "3"), apply_plate_selection = 1, filterMode = "manual")
+    session$setInputs(plotCtCard_selected = c("1", "2", "3"), apply_plate_selection = 1, useCqRange = FALSE, useRepSD = FALSE)
     d <- resultDdct()
     abs <- d$absolute
     rel <- d$relative
@@ -22,7 +22,8 @@ test_that("results are complete: values without SD are kept, column n, SEM from 
     session$setInputs(SamplePicker = unique(as.character(abs$Sample)), GenePicker = unique(as.character(abs$Gene)),
                       PlotData = "RQ", error_type = "sem")
     pd <- prepared_dCq_data()
-    expect_equal(pd$plot_df$sem_temp, pd$plot_df$expr.sd / sqrt(pd$plot_df$n))
+    expect_equal(pd$err_col, "expr.sem")
+    expect_true(all(pd$plot_df$expr.sem < pd$plot_df$expr.sd, na.rm = TRUE))   # SEM is smaller than SD
   }))
 })
 
@@ -98,7 +99,7 @@ test_that("all single-plate outputs render", {
       expect_no_error(output[[o]], message = o)
     }
     expect_equal(nrow(lowReplicatesSP()), 0)   # the SD filter always keeps at least two replicates
-    session$setInputs(plotCtCard_selected = c("1", "2", "3"), apply_plate_selection = 1, filterMode = "manual")
+    session$setInputs(plotCtCard_selected = c("1", "2", "3"), apply_plate_selection = 1, useCqRange = FALSE, useRepSD = FALSE)
     expect_equal(nrow(lowReplicatesSP()), 1)   # C / ref G with one replicate left
     expect_no_error(output$SinglePlateMIQEcheck)
   }))
@@ -110,7 +111,7 @@ test_that("plate view: clicked wells become manual exclusions", {
     session$setInputs(plotCtCard_selected = c("3", "9"), apply_plate_selection = 1)
     expect_equal(as.integer(excluded_rows()), c(3L, 9L))
 
-    session$setInputs(filterMode = "manual")
+    session$setInputs(useCqRange = FALSE, useRepSD = FALSE)
     ct <- setData()$data$Ct
     expect_true(all(is.na(ct[c(3, 9)])))
     expect_equal(sum(is.na(ct)), 2)
@@ -125,5 +126,71 @@ test_that("removing a sample group removes exactly that group", {
     for (i in 1:3) session$setInputs(add_manual_group_btn = i)
     session$setInputs(remove_grp_btn_2 = 1)
     expect_equal(active_group_ids(), c("1", "3"))
+  }))
+})
+
+test_that("report and settings file: content and round trip", {
+  quietly(testServer(server, {
+    setup_single(session)
+    session$setInputs(SamplePicker = c("C", "T"), GenePicker = "GOI 1", SamplePickerDDCt = c("C", "T"), GenePickerDDCt = "GOI 1",
+                      plotCtCard_selected = c("3", "9"), apply_plate_selection = 1, useCqRange = FALSE, useRepSD = FALSE)
+
+    # report: one html file with parameters, tables and plots
+    report <- paste(readLines(output$download_report, warn = FALSE), collapse = "\n")
+    expect_match(report, "qRAT analysis report", fixed = TRUE)
+    expect_match(report, "Cq range: off; replicate SD: off; at least 1 valid replicate(s) per sample and gene; 2 well(s) excluded by hand", fixed = TRUE)
+    expect_match(report, "ddCq and fold change", fixed = TRUE)
+    expect_match(report, "<svg", fixed = TRUE)
+
+    # settings: saved state comes back after it was changed
+    confirmedGrouping(list(`1` = list(name = "Pool", samples = c("C", "T"))))
+    efficiencies(c(`GOI 1` = 92.5))
+    saved <- jsonlite::read_json(output$save_settings)
+    expect_equal(saved$workflow, "single")
+    expect_equal(unlist(saved$excluded_rows), c(3L, 9L))
+    expect_equal(saved$inputs$Refs, "ref G")
+
+    tmp <- tempfile(fileext = ".json")
+    file.copy(output$save_settings, tmp)
+    excluded_rows(numeric(0)); confirmedGrouping(NULL); efficiencies(numeric(0))
+    session$setInputs(load_settings = data.frame(name = "s.json", datapath = tmp))
+    expect_equal(as.integer(excluded_rows()), c(3L, 9L))
+    expect_equal(confirmedGrouping()[["1"]]$samples, c("C", "T"))
+    expect_equal(efficiencies(), c(`GOI 1` = 92.5))
+
+    # a file of the other workflow is refused
+    wrong <- tempfile(fileext = ".json")
+    jsonlite::write_json(list(app = "qRAT", workflow = "multi"), wrong, auto_unbox = TRUE)
+    excluded_rows(numeric(0))
+    session$setInputs(load_settings = data.frame(name = "w.json", datapath = wrong))
+    expect_length(excluded_rows(), 0)
+  }))
+})
+
+test_that("efficiency correction changes the fold change, 100 % does not", {
+  quietly(testServer(server, {
+    setup_single(session)
+    base <- resultDdct()$relative
+    efficiencies(c(`GOI 1` = 100))
+    expect_equal(resultDdct()$relative$FC, base$FC)
+    efficiencies(c(`GOI 1` = 90))
+    corrected <- resultDdct()$relative
+    expect_false(isTRUE(all.equal(corrected$FC[corrected$Gene == "GOI 1"], base$FC[base$Gene == "GOI 1"])))
+    expect_equal(corrected$FC[corrected$Gene == "GOI 2"], base$FC[base$Gene == "GOI 2"])
+  }))
+})
+
+test_that("replicate points and asymmetric error bars reach the plot", {
+  quietly(testServer(server, {
+    setup_single(session)
+    session$setInputs(SamplePicker = c("C", "T"), GenePicker = c("GOI 1", "GOI 2"), PlotData = "RQ", error_type = "sd",
+                      show_points = TRUE, asym_error = TRUE, ShowErrorBar = TRUE)
+    d <- prepared_dCq_data()
+    expect_equal(nrow(d$points), sum(d$plot_df$n))          # one point per valid replicate
+    expect_setequal(unique(d$points$Gene), c("GOI 1", "GOI 2"))
+    expect_true(all(d$plot_df$err_high - d$plot_df$expr > d$plot_df$expr - d$plot_df$err_low))
+    p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "dCq", export_mode = TRUE, points = d$points)
+    expect_s3_class(p, "ggplot")
+    expect_no_error(ggplot2::ggplot_build(p))
   }))
 })

@@ -1,5 +1,5 @@
 # read.qPCRtable()/read.qPCRtableMulti() accept a data.frame (in memory) and give the same
-# objects as the former fwrite -> fread round trip through a temp file.
+# objects as reading the table from a file (fwrite -> fread).
 
 as_processed <- function(f) {
   d <- as.data.frame(data.table::fread(f))

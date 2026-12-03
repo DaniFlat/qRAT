@@ -2,16 +2,6 @@
 #' @title UI for the qRAT Shiny app
 #' @author Daniel Flatschacher
 
-library("shiny")
-library("bslib")
-library("shinyWidgets")
-library("ggiraph")
-library("shinyjs")
-library("scales")
-library("DT")
-library("waiter")
-library("shinycssloaders")
-library("viridisLite")
 
 ####
 # Configuration & Design Tokens
@@ -25,66 +15,191 @@ page_bg_col  <- "#ffffff"
 card_header_bg <- "#ecf0f1" 
 card_bg_col  <- "#ffffff" 
 
-options(spinner.color = primary_col, spinner.type = "8")
-colorlist <- c("Paired", "Spectral", "Blues", "Greens", "Greys", "Oranges", "Purples", "Reds", "BrBG", "PiYG", "PRGn", "PuOr", "RdBu", "RdYlBu", "RdYlGn", "viridis")
+colorlist <- c("Okabe-Ito", "Paired", "Spectral", "Blues", "Greens", "Greys", "Oranges", "Purples", "Reds", "BrBG", "PiYG", "PRGn", "PuOr", "RdBu", "RdYlBu", "RdYlGn", "viridis")
 
 
 ####
-# Bar below the Plate View: wells clicked in the heatmap are applied as manual exclusions.
+# Bar below the Plate View: wells clicked in the heatmap are applied as manual exclusions
 ####
 plate_selection_bar <- function(button_id, note = NULL) {
   div(
     class = "d-flex flex-wrap align-items-center gap-2 mt-2",
     actionButton(button_id, "Exclude selected wells", icon = icon("ban"), class = "btn-outline-danger btn-sm"),
     span(class = "text-muted small",
-         "Click wells to select them (outlined). Applying switches to Manual Filtering; an empty selection removes the exclusions.",
+         "Click wells to select them (outlined). The selected wells are excluded in addition to the filter rules; an empty selection removes the exclusions.",
          note)
   )
 }
 
 
 ####
-# Sidebar settings of the four plot tabs (dCq/ddCq, Single/Multi Plate) as an accordion.
-# Replaces the former "Appearance"/"Export Opt." switches; all input IDs are unchanged.
-#   sfx:            suffix of the plot inputs ("", "DDCt", "Multi", "DDCtMulti")
+# Card of the Statistics tab with the global test over all samples (note_id: which test and why it may be missing)
+####
+global_test_card <- function(note_id, table_id) {
+  card(full_screen = TRUE,
+       card_header(tagList(icon("layer-group"), "Global Test: Any Difference Among the Samples")),
+       card_body(uiOutput(note_id), DTOutput(table_id, fill = FALSE)))
+}
+
+
+####
+# Quality views of a workflow (Filtering & Quality) as one card with tabs, the overview plot first
+#   ids:        output ids: overview_plot, overview_table, unused_table, unused_count, filter_plot, boxplot, miqe
+#   all_plates: TRUE for the multi plate workflow (wording of the note)
+####
+quality_card <- function(ids, all_plates = FALSE) {
+  navset_card_underline(
+    full_screen = TRUE,
+    nav_panel("Replicate Overview",
+              qrat_plot_output(ids$overview_plot, height = "500px"),
+              accordion(open = FALSE, class = "accordion-flush",
+                        accordion_panel("Values as table", icon = bsicons::bs_icon("table"),
+                                        DTOutput(ids$overview_table, fill = FALSE)))),
+    nav_panel(title = tagList("Wells Not Used", uiOutput(ids$unused_count, inline = TRUE)), value = "Wells Not Used",
+              p(class = "text-muted small mb-2",
+                paste0("Wells that are not part of the analysis", if (all_plates) " (all plates)", ", with the reason. "),
+                "\"No Cq value\" means the file has no value for the well; nothing was removed there."),
+              DTOutput(ids$unused_table, fill = FALSE)),
+    nav_panel("Outlier Analysis", qrat_plot_output(ids$filter_plot, height = "500px")),
+    nav_panel("Cq Distribution", qrat_plot_output(ids$boxplot, height = "500px")),
+    nav_panel("MIQE Compliance", uiOutput(ids$miqe))
+  )
+}
+
+####
+# Result of a step (Relative dCq, Relative ddCq) as one card: plot, table and, for dCq, heatmap and PCA
+# (ddCq differs from dCq by a constant per gene, so its heatmap and PCA would show the same picture)
+#   title:    heading of the card
+#   plot_id, table_id: outputs of the result plot and of the table with its values
+#   overview: NULL or list(heatmap, pca, note) with the output ids of the sample overview
+####
+result_card <- function(title, plot_id, table_id, overview = NULL) {
+  panels <- list(
+    nav_panel("Plot", qrat_plot_output(plot_id, height = "500px")),
+    nav_panel("Table", DTOutput(table_id, fill = FALSE))
+  )
+  if (!is.null(overview)) {
+    panels <- c(panels, list(
+      nav_panel("Heatmap",
+                p(class = "text-muted small mb-2", "All samples and target genes at a glance, as a check before the comparisons: -dCq (log2 expression relative to the reference genes), every gene centred on its mean. Rows and columns are ordered by similarity. With grouped samples every biological replicate is a column; replicates of one group should lie next to each other."),
+                qrat_plot_output(overview$heatmap, height = "500px")),
+      nav_panel("PCA",
+                p(class = "text-muted small mb-2", "Principal component analysis of the same values: samples with a similar expression pattern lie close together. A replicate far from its group is worth a look in the raw data."),
+                uiOutput(overview$note), qrat_plot_output(overview$pca, height = "450px"))
+    ))
+  }
+  do.call(navset_card_underline, c(list(full_screen = TRUE, title = title), panels))
+}
+
+####
+# Reference Finder: the result over the full width, the description of the algorithm folded below it
+#   ids: output ids: table, plot, hint_table, hint_plot (what to do while there is no result), description
+####
+finder_cards <- function(ids) {
+  tagList(
+    navset_card_underline(
+      full_screen = TRUE,
+      title = tagList(icon("list-check"), "Reference Gene Stability"),
+      nav_panel("Ranking Table", uiOutput(ids$hint_table), DTOutput(ids$table, fill = FALSE)),
+      nav_panel("Stability Plot", uiOutput(ids$hint_plot), qrat_plot_output(ids$plot, height = "500px"))
+    ),
+    accordion(open = FALSE, class = "mb-3",
+              accordion_panel("About the algorithm and how to read the result", icon = bsicons::bs_icon("info-circle"),
+                              uiOutput(ids$description)))
+  )
+}
+
+
+####
+# Two cards side by side (table and plots of a step); below each other when a card would be narrower than 400 px
+# heights_equal = "row": side by side the cards are equally high, below each other each has its own height
+####
+card_pair <- function(...) {
+  layout_column_wrap(width = "400px", heights_equal = "row", ...)
+}
+
+
+####
+# Hint shown in the main area until a file has been read successfully (instead of empty cards)
+####
+upload_hint <- function(flag, what) {
+  conditionalPanel(
+    condition = paste0("!output.", flag),
+    div(
+      class = "alert alert-info d-flex align-items-center gap-3 mb-3", role = "status",
+      icon("upload", class = "fa-lg"),
+      div(
+        tags$b("No data loaded yet. "), what, " in the sidebar to start (.csv, .txt or Excel). ",
+        "To try qRAT, click ", tags$b("Example data"), " there or download the ",
+        tags$a(href = "https://github.com/DaniFlat/qRAT/raw/main/example_data/qRAT_example_data.zip",
+               target = "_blank", rel = "noopener", "example files"), "."
+      )
+    )
+  )
+}
+
+
+####
+# Label with an info icon; the explanation appears when the pointer rests on the icon (or on focus)
+####
+with_tip <- function(label, text) {
+  span(label, " ", tooltip(info_icon(), text, placement = "right"))
+}
+
+## info icon with a name for screen readers (aria-label "More information"); the <title> element of
+## bs_icon() is removed, browsers would show it as a second tooltip
+info_icon <- function() {
+  icon <- bsicons::bs_icon("info-circle", class = "text-muted", title = "More information")
+  HTML(sub("<title>[^<]*</title>", "", as.character(icon)))
+}
+
+
+####
+# Sidebar settings of the four plot tabs (dCq/ddCq, Single/Multi Plate) as an accordion
+#   sfx:           suffix of the plot inputs ("", "DDCt", "Multi", "DDCtMulti")
 #   exp:            suffix of the export inputs ("dCq", "ddCq", "Multi", "DDCtMulti")
 #   download_id:    ID of the download button
 #   data_choices:   choices for the data type (RQ/dCq or Fold Change/ddCt)
 #   format_choices: export formats (first entry is the default)
-#   calibrator:     optional calibrator input (ddCq tabs only)
+#   scale_default:  y-axis at the start ("normal" = linear, "log2", "log10")
 ####
-plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_choices, calibrator = NULL) {
+plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_choices, scale_default = "normal") {
   accordion(
     multiple = TRUE,
-    open = c("Data Selection", "Data Visualization"),
+    open = "Data Visualization",
     class = "mb-3",
     accordion_panel(
       "Data Selection", icon = bsicons::bs_icon("funnel"),
-      calibrator,
-      virtualSelectInput(paste0("SamplePicker", sfx), "Filter Samples", choices = NULL, multiple = TRUE, search = TRUE),
-      virtualSelectInput(paste0("GenePicker", sfx), "Filter Genes", choices = NULL, multiple = TRUE, search = TRUE)
+      qrat_multiselect(paste0("SamplePicker", sfx), "Filter Samples"),
+      qrat_multiselect(paste0("GenePicker", sfx), "Filter Genes")
     ),
     accordion_panel(
       "Data Visualization", icon = bsicons::bs_icon("bar-chart"),
       layout_column_wrap(
         width = 1/2,
-        virtualSelectInput(paste0("PlotData", sfx), "Data Type", choices = data_choices),
-        virtualSelectInput(paste0("PlotType", sfx), "Plot Type", choices = c("Bar Chart", "Dot Plot"))
+        qrat_select(paste0("PlotData", sfx), "Data Type", choices = data_choices),
+        qrat_select(paste0("PlotType", sfx), "Plot Type", choices = c("Bar Chart", "Dot Plot"))
       ),
       layout_column_wrap(
         width = 1/2,
-        virtualSelectInput(paste0("scale", sfx), "Y-Axis", choices = c("normal", "log10", "log2")),
-        virtualSelectInput(paste0("error_type", sfx), "Error Type", choices = c("SD" = "sd", "SEM" = "sem"))
+        qrat_select(paste0("scale", sfx), with_tip("Y-Axis", "Linear or logarithmic axis. Fold changes and relative quantities are ratios, so a log axis shows up- and down-regulation symmetrically. dCq and ddCq are log2 values already and are always shown on a linear axis."), choices = c("linear" = "normal", "log10", "log2"), selected = scale_default),
+        qrat_select(paste0("error_type", sfx), with_tip("Error Type", "SD: spread of the replicates. SEM: uncertainty of the mean. Both include the reference gene. With grouped samples they describe the biological replicates, otherwise the technical replicates."), choices = c("SD" = "sd", "SEM" = "sem"))
       ),
-      layout_column_wrap(
-        width = 1/2,
-        checkboxInput(paste0("ShowErrorBar", sfx), "Error Bars", FALSE),
-        checkboxInput(paste0("show_ref_line", sfx), "Ref. Line", FALSE)
+      # one switch per line: side by side their labels wrap in the narrow sidebar (.switch-list in the styles)
+      div(
+        class = "switch-list",
+        input_switch(paste0("ShowErrorBar", sfx), "Error Bars", FALSE),
+        input_switch(paste0("asym_error", sfx), with_tip("Asymmetric Error", "For relative quantity and fold change: error bars from the error of the dCq or ddCq value, carried over to the linear scale. The upper bar is then longer than the lower one."), FALSE),
+        input_switch(paste0("show_points", sfx), with_tip("Replicates", "Shows the single replicates as points (biological replicates if samples are grouped). On a linear axis the bar is their geometric mean."), FALSE),
+        input_switch(paste0("show_ref_line", sfx), with_tip("Ref. Line", "Dashed line at the level of the calibrator: 1 for fold change and relative quantity, 0 for dCq and ddCq."), FALSE),
+        input_switch(paste0("facet_by_gene", sfx), "Facet by Gene", FALSE),
+        input_switch(paste0("show_significance", sfx), with_tip("Significance (*)", "Labels from the Statistics tab (adjusted p-value): ns > 0.05, * <= 0.05, ** <= 0.01, *** <= 0.001, **** <= 0.0001. Set the comparison there."), FALSE)
       ),
-      layout_column_wrap(
-        width = 1/2,
-        checkboxInput(paste0("show_significance", sfx), "Significance (*)", FALSE),
-        checkboxInput(paste0("facet_by_gene", sfx), "Facet by Gene", FALSE)
+      conditionalPanel(
+        paste0("input.show_significance", sfx),
+        qrat_select(paste0("signif_style", sfx),
+                    with_tip("Significance Shown As", "Stars: above the bar of the sample that was compared. Brackets: a line between the two samples compared, per gene; comparisons that are not significant are not drawn. With many genes, brackets are easier to read with Facet by Gene."),
+                    choices = c("Stars above the bars" = "stars", "Brackets between samples" = "brackets"))
       )
     ),
     accordion_panel(
@@ -95,7 +210,11 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
         textInput(paste0("xlab_custom", sfx), "X-Axis Label"),
         textInput(paste0("ylab_custom", sfx), "Y-Axis Label")
       ),
-      virtualSelectInput(paste0("colorpicker", sfx), "Color Palette", choices = colorlist),
+      layout_column_wrap(
+        width = 1/2,
+        qrat_select(paste0("colorpicker", sfx), "Color Palette", choices = colorlist),
+        qrat_select(paste0("plotFont", sfx), "Font", choices = c("Sans-serif" = "sans", "Serif" = "serif", "Monospace" = "mono"))
+      ),
       layout_column_wrap(
         width = 1/2,
         sliderInput(paste0("axis_text_size", sfx), "Font Size", min = 6, max = 20, value = 12),
@@ -104,13 +223,15 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       layout_column_wrap(
         width = 1/2,
         textInput(paste0("legendTitle", sfx), "Legend Title"),
-        virtualSelectInput(paste0("legendPosition", sfx), "Position", choices = c("right", "none"))
+        qrat_select(paste0("legendPosition", sfx), "Position", choices = c("right", "none"))
       ),
-      orderInput(paste0("x_order", sfx), "Sample Ordering", items = NULL, width = "100%"),
-      span(class = "help-block", "Drag and drop to reorder.")
+      orderInput(paste0("x_order", sfx), with_tip("Sample Ordering", "Drag and drop to reorder."), items = NULL, width = "100%"),
+      orderInput(paste0("gene_order", sfx), with_tip("Gene Ordering", "Drag and drop to reorder. The gene order sets the bars within a sample, the legend and the panels of Facet by Gene."), items = NULL, width = "100%")
     ),
     accordion_panel(
-      "Export", icon = bsicons::bs_icon("download"),
+      "Download Plot", icon = bsicons::bs_icon("download"),
+      qrat_select(paste0("plot_preset_", exp), with_tip("Figure Size", "Typical widths of journal figures. Choosing one sets width and height; check the author guidelines of your journal."),
+                  choices = c("Custom" = "", stats::setNames(names(figure_sizes), names(figure_sizes)))),
       layout_column_wrap(
         width = 1/2,
         numericInput(paste0("plot_w_", exp), "Width (in)", value = 7),
@@ -118,12 +239,263 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       ),
       layout_column_wrap(
         width = 1/2,
-        virtualSelectInput(paste0("plot_format_", exp), "Format", choices = format_choices),
-        numericInput(paste0("plot_res_", exp), "Scale", value = 3)
+        qrat_select(paste0("plot_format_", exp), "Format", choices = format_choices),
+        numericInput(paste0("plot_res_", exp), with_tip("Resolution", "For png: 3 = 300 dpi, 6 = 600 dpi. pdf and svg are vector formats and always sharp."), value = 3, min = 1, max = 12)
       ),
-      downloadButton(download_id, "Download Plot", class = "btn-primary w-100")
+      downloadButton(download_id, "Download Plot", class = "btn-primary w-100"),
+      tooltip(downloadButton(paste0(download_id, "_data"), "Plot Data (.csv)", class = "btn-outline-primary btn-sm w-100 mt-2"),
+              "The values behind the plot, e.g. as source data for a journal.", placement = "right")
     )
   )
+}
+
+####
+# Sidebar of a workflow page, shared by Single Plate and Multiple Plates; the panel shown follows the active main tab
+#   w: input ids and the texts that differ (workflow_ids)
+####
+workflow_ids <- list(
+  single = list(
+    multi = FALSE, tabs = "tabsSingle",
+    sep = "Sep", upload = "dtfile", example = "example_single", assign = "assign_single", upload_label = "Upload (.csv, .txt, .xlsx, .rdml)",
+    sep_help = "Only for text files that are not read correctly with 'auto'.",
+    upload_help = "The export of your instrument or your own table.",
+    ntc = "NTC_Input", old_filter_mode = "filterMode", use_cq = "useCqRange", use_sd = "useRepSD", min_reps = "minReps",
+    max_ct = "maxCt", rep_dev = "repDev",
+    open_filter = "open_manual_filter", filter_status = "manual_filter_status",
+    candidates = "ref_candidates", run_val = "run_val_btn", apply_ref = "apply_best_ref",
+    finder_title = "Stability Analysis",
+    finder_help = "Once validated, you can apply the best genes to your analysis.",
+    refs = "Refs", group = "groupSamples", open_group = "open_grouping_modal",
+    open_eff = "open_efficiency", eff_status = "efficiency_status", method = "ref_method",
+    report = "download_report", bundle = "download_all", save_settings = "save_settings", load_settings = "load_settings",
+    uploaded = "fileUploadedSingle", load_settings_start = "load_settings_start",
+    dcq = list(sfx = "", exp = "dCq", download = "download_plot_dCq"),
+    ddcq = list(sfx = "DDCt", exp = "ddCq", download = "download_plot_ddCq", mock = "Mock"),
+    adjust = "adjustMethod", test = "statTest", matched = "matchedSamples", comp_type = "compType", comps = "Comps",
+    add = "add_btn", rm = "rm_btn", boxes = "comparisonBoxes_ui"
+  ),
+  multi = list(
+    multi = TRUE, tabs = "tabsMulti",
+    sep = "SepM", upload = "plates", example = "example_multi", assign = "assign_multi", upload_label = "Upload all plates (.csv, .txt, .xlsx, .rdml)",
+    sep_help = "Only for text files that are not read correctly with 'auto'.",
+    upload_help = "One file per plate. Hold [Ctrl] or [Cmd] to select several files.",
+    ntc = "NTC_Input_MP", old_filter_mode = "filterModeMP", use_cq = "useCqRangeMP", use_sd = "useRepSDMP", min_reps = "minRepsMP",
+    max_ct = "maxCtMulti", rep_dev = "repDevMulti",
+    open_filter = "open_manual_filter_MP", filter_status = "manual_filter_status_MP",
+    candidates = "ref_candidates_multi", run_val = "run_val_btn_multi", apply_ref = "apply_best_ref_multi",
+    finder_title = "Stability Analysis (Multi-Plate)",
+    finder_help = "Apply the most stable genes to your Multi-Plate analysis.",
+    refs = "RefsM", group = "groupSamplesMulti", open_group = "open_grouping_modalMulti",
+    open_eff = "open_efficiencyMulti", eff_status = "efficiency_statusMulti", method = "ref_method_multi",
+    report = "download_reportMulti", bundle = "download_allMulti", save_settings = "save_settingsMulti", load_settings = "load_settingsMulti",
+    uploaded = "fileUploadedMulti", load_settings_start = "load_settings_startMulti",
+    dcq = list(sfx = "Multi", exp = "Multi", download = "download_plot_MultiAbs"),
+    ddcq = list(sfx = "DDCtMulti", exp = "DDCtMulti", download = "download_plot_MultiRel", mock = "MockM"),
+    adjust = "adjustMethodMulti", test = "statTestMulti", matched = "matchedSamplesMulti", comp_type = "compTypeM", comps = "CompsM",
+    add = "add_btnM", rm = "rm_btnM", boxes = "comparisonBoxesM_ui"
+  )
+)
+
+# The tabs of a workflow in the order of the analysis (values of the tab inputs; the titles carry the step number)
+workflow_steps <- list(
+  single = c("Raw Data", "Filtering & Quality", "Reference Finder", "Relative dCq", "Relative ddCq", "Statistics"),
+  multi = c("Raw Data", "Filtering & Quality", "Inter-Plate Calibration", "Reference Finder", "Relative dCq", "Relative ddCq", "Statistics")
+)
+step_title <- function(steps, name) paste0(match(name, steps), ". ", name)
+
+# What a file has to look like, shown below the upload: a small example and the template to download
+format_help <- function() {
+  cell <- function(...) lapply(list(...), tags$td)
+  tags$details(
+    class = "mt-2",
+    tags$summary(class = "small", style = paste0("color: ", accent_blue, ";"), "Which format do I need?"),
+    div(class = "small mt-2",
+        "One row per well with the sample, the gene and the Cq value. The names of the columns do not matter much - ",
+        "qRAT recognises the exports of common instruments, and asks you if it does not.",
+        tags$table(class = "table table-sm table-bordered my-2", style = "font-size: 0.75rem;",
+                   tags$thead(tags$tr(lapply(c("Well", "Sample", "Gene", "Cq"), tags$th))),
+                   tags$tbody(tags$tr(cell("A1", "Control", "GAPDH", "18.2")), tags$tr(cell("A2", "Control", "GAPDH", "18.3")),
+                              tags$tr(cell("A3", "Control", "TP53", "24.6")), tags$tr(cell("...", "", "", "")))),
+        "The well column is optional. A table with one row per sample and one column per gene works as well.",
+        tags$br(),
+        tags$a(href = "www/example_data/qRAT_template.csv", download = "qRAT_template.csv", icon("download"), " Download template (.csv)"))
+  )
+}
+
+sidebar_section <- function(title, ...) tags$div(class = "sidebar-section", tags$h6(title), ...)
+help_text <- function(...) span(class = "help-block", ...)
+
+workflow_sidebar <- function(w) {
+  # panel shown while one of the given main tabs is active
+  on_tab <- function(tabs, ...) {
+    conditionalPanel(condition = paste0("input.", w$tabs, " == '", tabs, "'", collapse = " || "), ...)
+  }
+  when <- function(id, value, ...) conditionalPanel(condition = paste0("input.", id, " == ", value), ...)
+
+  sidebar(
+    # a quarter of the window, between 260 and 350 px; calc() because sidebar() accepts no bare clamp()
+    width = "calc(clamp(260px, 26vw, 350px))",
+    title = "Analysis Parameters",
+
+    # --- Raw Data ---
+    on_tab("Raw Data",
+      sidebar_section("Data Import",
+        fileInput(w$upload, with_tip(w$upload_label, w$upload_help), multiple = w$multi, width = "100%", accept = paste0(".", supported_extensions)),
+        layout_column_wrap(
+          width = 1/2, gap = "0.5rem",
+          actionButton(w$example, "Example data", icon = icon("flask"), class = "btn-outline-primary btn-sm w-100"),
+          if (!w$multi) actionButton("paste_single", "Paste data", icon = icon("paste"), class = "btn-outline-primary btn-sm w-100")
+        ),
+        format_help(),
+        tags$details(
+          class = "mt-2",
+          tags$summary(class = "small text-muted", "Advanced"),
+          div(class = "mt-2",
+              radioGroupButtons(w$sep, with_tip("Data separator", w$sep_help), choices = c("auto", "comma", "tab", "semicolon"),
+                                status = "primary", size = "sm"),
+              actionLink(w$assign, "Assign columns by hand", icon = icon("table-columns")))
+        )
+      ),
+      # continuing an earlier analysis starts here: the settings need the data, so the field appears with them
+      conditionalPanel(
+        condition = paste0("output.", w$uploaded),
+        sidebar_section("Saved Settings",
+          fileInput(w$load_settings_start,
+                    with_tip("Load Settings (.json)", "Continue an earlier analysis: a file written with Save Settings (at the end of the sidebar of the result tabs) restores all choices incl. manual exclusions, groups and efficiencies."),
+                    accept = ".json", width = "100%"))
+      )
+    ),
+
+    # --- Filtering & Quality ---
+    on_tab("Filtering & Quality",
+      sidebar_section("Experimental Controls",
+        qrat_multiselect(w$ntc, with_tip("NTC/RT- Samples", "Samples chosen here are controls: their wells are left out of all calculations."), search = FALSE)
+      ),
+      sidebar_section(with_tip("Quality Filter", "One filter: every rule can be switched off, and wells excluded by hand are always removed in addition."),
+        input_switch(w$use_cq, with_tip(tags$b("Cq range"), "Cq values outside this range are not used. Values above 40 always count as not detected, also when this rule is switched off."), TRUE),
+        when(w$use_cq, "true",
+          sliderInput(w$max_ct, NULL, min = 0, max = 40, value = c(5, 35))
+        ),
+        input_switch(w$use_sd, with_tip(tags$b("Replicate variability (SD)"), "Highest SD of the technical replicates. Above it, the replicate furthest from the mean is removed; the last two are kept and marked in the Replicate Overview."), TRUE),
+        when(w$use_sd, "true",
+          sliderInput(w$rep_dev, NULL, min = 0, max = 2, value = 0.3, step = 0.01)
+        ),
+        qrat_select(w$min_reps,
+                    with_tip("Minimum valid replicates", "A sample/gene with fewer valid wells gets no value: if two of three replicates show no amplification, the gene is at the detection limit and the remaining well overestimates its expression. Never more than the wells measured, so designs with one well per sample are not affected. Choose 1 to keep single values."),
+                    choices = c("1 (keep single values)" = "1", "2" = "2", "3" = "3"), selected = "2"),
+        tags$label(with_tip("Wells excluded by hand", "Choose the wells in a list, or click them in the Plate View of the Raw Data tab."), style = "font-weight:500; font-size: 0.9rem;"),
+        actionButton(w$open_filter, "Select Wells", icon = icon("list"), class = "btn-primary btn-sm w-100"),
+        div(class = "mt-2", uiOutput(w$filter_status))
+      )
+    ),
+
+    # --- Inter-Plate Calibration (multiple plates only) ---
+    if (w$multi) on_tab("Inter-Plate Calibration",
+      sidebar_section("Calibration Calculation",
+        input_switch("Id027", "Use Calibration"),
+        qrat_select("IPC", with_tip("Select IPC Sample", "The inter-plate calibrator: the sample that is present on all plates."), choices = c("Select..." = ""))
+      ),
+      sidebar_section("Calibration Check",
+        qrat_multiselect("SamplePickerIPCcomparison", with_tip("Samples to Plot", "Shows the Cq values of these samples on every plate, before and after calibration."))
+      )
+    ),
+
+    # --- Reference Finder ---
+    on_tab("Reference Finder",
+      sidebar_section(w$finder_title,
+        qrat_multiselect(w$candidates, "Select Candidate Genes", placeholder = "Select at least 3 genes..."),
+        hr(),
+        qrat_select(w$method, "Algorithm", choices = c("geNorm", "NormFinder", "BestKeeper")),
+        actionButton(w$run_val, "Run Validation", class = "btn-primary w-100", icon = icon("play")),
+        hr(),
+        tooltip(actionButton(w$apply_ref, "Apply Top Genes as Refs", class = "btn-outline-success btn-sm w-100"),
+                w$finder_help, placement = "right")
+      )
+    ),
+
+    # --- Relative dCq and ddCq: normalisation and grouping ---
+    on_tab(c("Relative dCq", "Relative ddCq"),
+      sidebar_section("Normalization & Grouping",
+        qrat_multiselect(w$refs, "Reference Gene(s)"),
+        actionButton(w$open_eff, "Primer Efficiencies", icon = icon("percent"), class = "btn-outline-primary btn-sm w-100"),
+        uiOutput(w$eff_status),
+        hr(),
+        input_switch(w$group, with_tip("Group Biological Replicates", "Define groups and assign samples. Each sample then counts as one biological replicate (mean of its technical replicates)."), FALSE),
+        when(w$group, "true",
+          actionButton(w$open_group, "Configure Groups", class = "btn-primary btn-sm w-100")
+        ),
+        # calibrator of ddCq: below the grouping, because with grouped samples the groups are its choices
+        on_tab("Relative ddCq",
+          hr(),
+          qrat_select(w$ddcq$mock, with_tip("Calibrator (Control)", "The baseline sample for ddCq: its fold change is 1."), choices = character(0))
+        )
+      )
+    ),
+
+    # --- Statistics ---
+    on_tab("Statistics",
+      sidebar_section("Parameters",
+        qrat_select(w$test,
+                    with_tip("Test", "All tests use the dCq values of the replicates. limma: moderated t-test that shares the variance estimate across the target genes (default, as in the qRAT publication). Welch t-test: classical test per gene, no assumption of equal variances. Wilcoxon: rank test without the assumption of normally distributed values; with 3 replicates per sample its smallest possible p-value is 0.1."),
+                    choices = c("limma (moderated t-test)" = "limma", "Welch t-test" = "welch", "Wilcoxon rank-sum test" = "wilcoxon")),
+        input_switch(w$matched,
+                      with_tip("Matched samples (paired test)", "For designs in which the biological replicates of the samples compared belong together, e.g. the same patient, culture or litter before and after treatment. Needs grouped samples. Replicate 1 of one group is paired with replicate 1 of the other, in the alphabetical order of the original sample names; the pairs are listed above the results."),
+                      FALSE),
+        qrat_select(w$adjust, "P-Value Adjustment", choices = c("BH", "Holm", "Bonferroni")),
+        br(),
+        radioButtons(w$comp_type, "Comparison Type", choices = c("Single Comparison", "Multiple paired Comparisons")),
+        hr(),
+        when(w$comp_type, "'Single Comparison'",
+          qrat_select(w$comps, with_tip("Comparison Reference", "All other samples are compared against this control."), choices = character(0))
+        ),
+        when(w$comp_type, "'Multiple paired Comparisons'",
+          tags$label("Paired Comparisons", style = "font-weight:bold;"),
+          layout_column_wrap(
+            width = 1/2,
+            actionButton(w$add, "Add", class = "btn-primary btn-sm w-100"),
+            actionButton(w$rm, "Remove", class = "btn-outline-danger btn-sm w-100")
+          ),
+          uiOutput(w$boxes)
+        )
+      )
+    ),
+
+    # --- plot settings of the two result tabs ---
+    on_tab("Relative dCq",
+      plot_settings_sidebar(w$dcq$sfx, w$dcq$exp, w$dcq$download, c("RQ", "dCq", "-dCq"), c("pdf", "svg", "png"))
+    ),
+    on_tab("Relative ddCq",
+      plot_settings_sidebar(
+        w$ddcq$sfx, w$ddcq$exp, w$ddcq$download, c("Fold Change", "ddCq" = "ddCt"), c("png", "svg", "pdf"), scale_default = "log2"
+      )
+    ),
+
+    # --- report and settings (result tabs): last, after everything has been set ---
+    on_tab(c("Relative dCq", "Relative ddCq", "Statistics"),
+      sidebar_section("Report & Settings",
+        tooltip(downloadButton(w$report, "Download Report (HTML)", class = "btn-primary btn-sm w-100"),
+                "Parameters, tables and both result plots of this analysis in one file.", placement = "right"),
+        tooltip(downloadButton(w$bundle, "Download Everything (.zip)", class = "btn-outline-primary btn-sm w-100 mt-2"),
+                "Report, settings, all tables (csv), both plots (pdf, png) and the values behind them.", placement = "right"),
+        tags$details(
+          tags$summary(class = "small text-muted", "Save or load the settings"),
+          div(class = "mt-2",
+              tooltip(downloadButton(w$save_settings, "Save Settings", class = "btn-outline-primary btn-sm w-100 mb-3"),
+                      "All choices of this workflow incl. manual exclusions, groups and efficiencies.", placement = "right"),
+              fileInput(w$load_settings, "Load Settings (.json)", accept = ".json", width = "100%"),
+              help_text("Load the data first, then the settings file."))
+        )
+      )
+    )
+  )
+}
+
+# One of the three steps on the home page
+home_step <- function(number, title, text) {
+  div(class = "col-md-4",
+      div(class = "d-flex gap-3",
+          span(class = "home-step-number", number),
+          div(tags$b(title), tags$br(), span(class = "text-muted small", text))))
 }
 
 ####
@@ -132,6 +504,7 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
 ui <- page_navbar(
   title = "qRAT",
   id = "tabs",
+  lang = "en",   # language of the page: screen readers choose the pronunciation, browsers the translation offer
   navbar_options = navbar_options(
     collapsible = TRUE),
   theme = bs_theme(
@@ -144,33 +517,28 @@ ui <- page_navbar(
     # Inter is served from www/fonts/inter (see header); no download from Google at startup
     base_font = font_collection("Inter", "system-ui", "-apple-system", "Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"),
     "navbar-bg" = primary_col,
+    # Flatly uses its green for links and pagination; qRAT uses the blue accent throughout
+    "link-color" = accent_blue,
+    "pagination-bg" = primary_col,
+    "pagination-hover-bg" = accent_blue,
+    "pagination-active-bg" = accent_blue,
+    "pagination-disabled-bg" = "#a9bccb",
     "body-bg" = page_bg_col
   ),
   
   header = tagList(
     # self-hosted Inter font (SIL Open Font License, see www/fonts/inter/OFL.txt)
     tags$link(rel = "stylesheet", href = "www/fonts/inter/font.css"),
-    useWaiter(),
-    waiterShowOnLoad(
-      html = tagList(
-        tags$div(
-          style = sprintf("color: %s;", primary_col), 
-          spin_fading_circles()
-        ),
-        tags$br(),
-        tags$h4("Loading qRAT...", style = sprintf("color: %s;", primary_col))
-      ),
-      color = "#ffffff"
-    ),
+    # spinners on outputs that are being recalculated and a thin bar at the top while the server is busy
+    useBusyIndicators(spinners = TRUE, pulse = TRUE),
     
     
-    shinyjs::useShinyjs(),
     
     
     tags$style(HTML(paste0("
       /* General Layout */
       body { background-color: ", page_bg_col, "; }
-      .help-block { color: ", accent_blue, " !important; font-size: 0.85rem; margin-top: 5px; margin-bottom: 15px; }
+      .help-block { color: ", accent_blue, " !important; font-size: 0.75rem; margin-top: 4px; margin-bottom: 15px; line-height: 1.2; display: block; }
       
       /* Card Design & Interactive Feedback */
       .card { 
@@ -185,7 +553,7 @@ ui <- page_navbar(
       /* auto height only outside full-screen mode (full screen needs the card to fill the viewport) */
       .card:not([data-full-screen='true']) { height: auto !important; }
 
-      /* no translate on hover: it shifted plots under the cursor and breaks full-screen positioning */
+      /* no translate on hover: it would shift plots under the cursor and break full-screen positioning */
       .card:hover {
         box-shadow: 0 6px 18px rgba(0,0,0,0.1);
       }
@@ -228,13 +596,7 @@ ui <- page_navbar(
         margin-bottom: 10px;
       }
 
-      /* Sub-Tabs Styling */
-      .navset-card-tab > .card-header {
-        display: none;
-      }
-      
       /* Sidebar Elements */
-      .sidebar h5 { font-weight: 700; margin-top: 20px; color: ", accent_blue, "; }
       .sidebar hr { margin: 15px 0; opacity: 0.1; }
       
       /* Button Styling */
@@ -259,17 +621,89 @@ ui <- page_navbar(
         box-shadow: 0 2px 6px rgba(50, 93, 136, 0.3);
       }
       
+
+      /* Table header: Bootstrap 5.3 paints every cell itself (--bs-table-bg), so the colours are set per cell */
+      table.dataTable > thead > tr:first-child > th {
+        --bs-table-bg: ", accent_blue, ";
+        --bs-table-color: #ffffff;
+        background-color: ", accent_blue, ";
+        color: #ffffff;
+      }
+      /* column filter row: fields keep a readable width, the table scrolls sideways if it gets too wide;
+         number columns open a slider and show only a short range, so they need less room than text columns */
+      table.dataTable > thead > tr:nth-child(2) > td { min-width: 4.5rem; padding-left: 0.25rem; padding-right: 0.25rem; }
+      table.dataTable > thead > tr:nth-child(2) > td[data-type='number'],
+      table.dataTable > thead > tr:nth-child(2) > td[data-type='integer'] { min-width: 3.5rem; }
+      .dataTables_wrapper { overflow-x: auto; }
+
+      /* switches listed below each other (plot options): close together, a little room after the last one */
+      .switch-list { margin-bottom: 0.75rem; }
+      .switch-list .shiny-input-container { margin-bottom: 0.3rem; }
+
+      /* notices (notify() in server_components.R): dark text on white, the kind shown by icon and left edge.
+         The filled toast colours of the theme carry white text on orange or green, which is hard to read. */
+      .qrat-toast { --bs-toast-bg: var(--bs-body-bg); border-left: 0.3rem solid var(--qrat-toast-colour); }
+      .qrat-toast .toast-body-icon { color: var(--qrat-toast-colour); font-size: 1.1rem; }
+      .qrat-toast-message { --qrat-toast-colour: var(--bs-success); }
+      .qrat-toast-warning { --qrat-toast-colour: #c85a1e; }   /* the orange of the theme, darkened for contrast */
+      .qrat-toast-error { --qrat-toast-colour: var(--bs-danger); }
+
+      /* native single-choice dropdowns: same compact look as the other sidebar inputs */
+      select.shiny-input-select { font-size: 0.875rem; }
+
+      /* --- small screens (laptops with 125-150 % display scaling) --- */
+      /* sidebar: a quarter of the window, between 260 and 350 px - set as `width` of sidebar() (workflow_sidebar),
+         not here: bslib writes the width inline when the user drags the edge of the sidebar */
+      /* main tab bar: Flatly pads the pills with 2rem; compact pills fit on one line on a desktop and on
+         two lines on a scaled laptop (no hidden tabs, no three rows) */
+      .nav-pills .nav-link { padding: 0.5rem 0.9rem; white-space: nowrap; }
+      /* segmented buttons (data separator) fit into the narrow sidebar */
+      .sidebar .btn-group-container-sw .btn { padding-left: 0.45rem; padding-right: 0.45rem; font-size: 0.8rem; }
+      @media (max-width: 1199.98px) {
+        .nav-pills .nav-link { padding: 0.4rem 0.7rem; font-size: 0.9rem; }
+        .card-body { padding: 0.9rem; }
+      }
+      /* the seven steps of the multi plate workflow: set a little tighter up to a window of 1520 px,
+         so that they fit on one line from 1366 px on */
+      @media (max-width: 1519.98px) {
+        #tabsMulti .nav-link { padding: 0.4rem 0.6rem; font-size: 0.9rem; margin-right: 4px; }
+      }
+      /* top navbar: bslib switches to the hamburger menu below 992 px; qRAT has four short links, so the bar
+         stays expanded down to 576 px (e.g. 1366 px laptops at 150 % scaling = 911 px) */
+      @media (min-width: 576px) {
+        .navbar > .container-fluid { flex-wrap: nowrap; }
+        .navbar .navbar-toggle, .navbar .navbar-toggler { display: none; }
+        .navbar .navbar-header { width: auto; flex: 0 0 auto; }   /* no gap between the name and the links */
+        .navbar .navbar-collapse { display: flex !important; flex-basis: auto; flex-grow: 1; justify-content: flex-start; }
+        .navbar .navbar-nav { flex-direction: row; flex-wrap: nowrap; }
+        .navbar .navbar-nav .nav-link { padding-left: 0.6rem; padding-right: 0.6rem; white-space: nowrap; }
+      }
+      /* key figures above the raw data */
+      .summary-tile { display: flex; align-items: baseline; gap: 0.5rem; padding: 0.35rem 0.9rem;
+                      background: #ffffff; border: 1px solid #dee2e6; border-radius: 10px; }
+      .summary-value { font-size: 1.3rem; font-weight: 700; color: ", accent_blue, "; }
+      .summary-label { font-size: 0.85rem; color: #6c757d; }
+      .summary-tile-warn { border-color: ", warning_col, "; }
+      .summary-tile-warn .summary-value { color: ", warning_col, "; }
+      /* number of rows behind a tab (Wells Not Used) */
+      /* card with a title and tabs: a line sets the title apart from the tabs */
+      .card-header.bslib-navs-card-title > span:first-child { padding-right: 1rem; margin-right: 0.4rem; border-right: 1px solid #c5cbd1; white-space: nowrap; }
+      .tab-count { margin-left: 0.35rem; padding: 0.05rem 0.45rem; border-radius: 10px; background: #ffffff; border: 1px solid #ced4da;
+                   color: #495057; font-size: 0.75rem; font-weight: 600; }
+      .home-step-number { flex: 0 0 2.2rem; height: 2.2rem; border-radius: 50%; background: ", accent_blue, "; color: #ffffff;
+                          font-weight: 700; display: flex; align-items: center; justify-content: center; }
+      details > summary { cursor: pointer; }
       .jumbotron-card { 
         background-color: #f8f9fa; 
         border-radius: 30px; 
-        padding: 80px 40px; 
+        padding: 50px 40px; 
         border: 1px solid #e9ecef;
         margin-top: 20px; 
       }
     "))),
   
   
-  # Einbinden des CSS-Stylings für die Sidebar
+  # CSS for the sidebar
   tags$head(
     tags$style(HTML("
       .sidebar-section {
@@ -290,14 +724,6 @@ ui <- page_navbar(
         border-bottom: 1.5px solid #f1f5f9;
         padding-bottom: 8px;
       }
-      .help-block {
-        font-size: 0.75rem;
-        color: #94a3b8;
-        margin-top: 4px;
-        line-height: 1.2;
-        display: block;
-      }
-      .well { background-color: #ffffff !important; border: 1px solid #e2e8f0 !important; }
     "))
     )
   ),
@@ -316,10 +742,17 @@ ui <- page_navbar(
             p(class = "mx-auto mb-5", style = "max-width: 650px; font-size: 1.15rem; color: #666; line-height: 1.6;",
               "Analyze your qPCR data with precision and ease. qRAT provides an intuitive interface for both single and multi-plate workflows."
             ),
-            div(class = "d-flex justify-content-center gap-3",
+            div(class = "row justify-content-center g-3 mb-5 text-start", style = "max-width: 900px; margin: auto;",
+                home_step(1, "Upload", "The export of your qPCR instrument or your own table (.csv, .txt, .xlsx, RDML) - or paste it from Excel."),
+                home_step(2, "Check", "Plate view, replicate filter and reference gene stability show whether the data can be trusted."),
+                home_step(3, "Analyse", "dCq, ddCq and statistics with publication-ready plots, tables and a report of all settings.")
+            ),
+            div(class = "d-flex flex-wrap justify-content-center gap-3",
                 actionButton("link_to_tab_single", "Single Plate Workflow", class = "btn btn-primary btn-lg px-5"),
                 actionButton("link_to_tab_multi", "Multi Plate Workflow", class = "btn btn-outline-primary btn-lg px-5")
-            )
+            ),
+            p(class = "text-muted mt-3 mb-0", "One plate, or several plates of the same experiment. New here? ",
+              actionLink("try_example", "Try qRAT with example data"), ".")
         ),
         
         # Citation Section
@@ -380,245 +813,55 @@ ui <- page_navbar(
     icon = icon("stop"),
     layout_sidebar(
       fillable = FALSE, border = FALSE, border_radius = FALSE,
-      sidebar = sidebar(
-        width = 350,
-        title = "Analysis Parameters",
-        
-        # --- 1. RAW DATA ---
-        conditionalPanel(
-          condition = "input.tabsSingle == 'Raw Data'", 
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Data Import"), 
-            radioGroupButtons(
-              "Sep", "Data separator", 
-              choices = c("auto", "comma", "tab", "semicolon"),
-              status = "primary", size = "sm"
-            ), 
-            span(class="help-block", "Choose the separator used in the file. If unsure, use 'auto'."),
-            fileInput("dtfile", "Upload (.csv, .txt)", width = "100%"),
-            span(class="help-block", "Upload your raw Cq data file.")
-          )
-        ),
-        
-        # --- 2. FILTERING & QUALITY ---
-        conditionalPanel(
-          condition = "input.tabsSingle == 'Filtering & Quality'", 
-          # Experimental Controls
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Experimental Controls"),
-            virtualSelectInput("NTC_Input", "NTC/RT- Samples", choices = NULL, multiple = TRUE),
-            span(class="help-block", "Exclude NTCs or RT- from calculations.")
-          ),
-          # --- FILTERING SECTION ---
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Filtering Strategy"),
-            
-            # Auswahl des Modus
-            radioButtons("filterMode", NULL, 
-                         choices = c("Automatic Filtering" = "auto", 
-                                     "Manual Filtering" = "manual"),
-                         selected = "auto", inline = TRUE),
-            br(),
-            
-            # --- AUTOMATIC FILTERING UI ---
-            conditionalPanel(
-              condition = "input.filterMode == 'auto'",
-              tags$label("Cq Cut-Off", style="font-weight:500; font-size: 0.9rem;"),
-              sliderInput("maxCt", NULL, min = 0, max = 45, value = c(5, 35)), 
-              span(class="help-block", "Cq values outside this range will be excluded."),
-              br(),
-              tags$label("Replicate Variability", style="font-weight:500; font-size: 0.9rem;"),
-              sliderInput("repDev", NULL, min = 0, max = 2, value = 0.3, step = 0.01),
-              span(class="help-block", "Maximum allowed SD of the technical replicates. If exceeded, the replicate furthest from the mean is removed (at least 2 are kept).")
-            ),
-            
-            # --- MANUAL FILTERING UI ---
-            conditionalPanel(
-              condition = "input.filterMode == 'manual'",
-              p("Select specific wells/samples to exclude manually."),
-              actionButton("open_manual_filter", "Select Outliers", icon = icon("list"), class = "btn-primary btn-sm w-100"),
-              br(), br(),
-              uiOutput("manual_filter_status"), # Zeigt an, wie viele ausgeschlossen wurden
-              span(class="help-block", "Data points marked in the list will be removed from analysis.")
-            )
-          )
-        ),
-        
-        
-        
-        conditionalPanel(
-          condition = "input.tabsSingle=='Reference Finder'",
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Stability Analysis"),
-              # Auswahl der Gene, die getestet werden sollen
-              virtualSelectInput(
-                "ref_candidates", "Select Candidate Genes",
-                choices = NULL, # Wird dynamisch gefüllt
-                multiple = TRUE,
-                search = TRUE,
-                placeholder = "Select at least 3 genes..."
-              ),
-              hr(),
-              tags$p(class = "small text-muted mb-2", "Algorithm: geNorm (M value)"),
-              actionButton("run_val_btn", "Run Validation", 
-                           class = "btn-primary w-100", icon = icon("play")),
-              hr(),
-              # Quick-Action
-              helpText("Once validated, you can apply the best genes to your analysis."),
-              actionButton("apply_best_ref", "Apply Top Genes as Refs", 
-                           class = "btn-outline-success btn-sm w-100")
-          )
-        ),
-            
-            
-        
-        
-        
-        
-        # ---  RELATIVE dCq and ddCq ---
-        conditionalPanel(
-          condition = "input.tabsSingle=='Relative dCq' || input.tabsSingle=='Relative ddCq'",
-          # Data Selection
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Normalization & Grouping"),
-            virtualSelectInput("Refs", "Reference Gene(s)", choices = "", multiple = TRUE, placeholder = "Select..."),
-            hr(),
-            checkboxInput("groupSamples", "Group Biological Replicates", FALSE),
-            conditionalPanel(
-              condition = "input.groupSamples == true",
-              actionButton("open_grouping_modal", "Configure Groups", class = "btn-primary btn-sm w-100"),
-              p(class="help-block", "Define groups and assign samples. Each sample then counts as one biological replicate (mean of its technical replicates).")
-            ),
-            hr(),
-        )),
-        
-
-        # --- 3. RELATIVE dCq ---
-        conditionalPanel(
-          condition = "input.tabsSingle == 'Relative dCq'",
-          plot_settings_sidebar("", "dCq", "download_plot_dCq", c("RQ", "dCq", "-dCq"), c("pdf", "svg", "png"))
-        ),
-        
-        
-        # --- 4. RELATIVE ddCq ---
-        conditionalPanel(
-          condition = "input.tabsSingle == 'Relative ddCq'",
-          plot_settings_sidebar("DDCt", "ddCq", "download_plot_ddCq", c("Fold Change", "ddCt"), c("png", "svg", "pdf"), calibrator = tagList(virtualSelectInput("Mock", "Calibrator (Control)", choices = "", placeholder = "Select baseline..."), span(class="help-block", "The baseline sample for ddCq."), hr()))
-        ),
-        
-        # --- 5. STATISTICAL ANALYSIS ---
-        conditionalPanel(
-          condition = "input.tabsSingle == 'Statistics'",
-          # Analysis Input
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Analysis Input"),
-            virtualSelectInput("limma_input", "Linear Model Input", choices = c("dCq"))
-          ),
-          # Parameters
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Parameters"),
-            virtualSelectInput("adjustMethod", "P-Value Adjustment", choices = c("BH", "Holm", "Bonferroni")),
-            br(),
-            radioButtons("compType", "Comparison Type", choices = c("Single Comparison", "Multiple paired Comparisons")),
-            hr(),
-            # Comparison Setup
-            conditionalPanel(
-              condition = "input.compType == 'Single Comparison'",
-              virtualSelectInput("Comps", "Comparison Reference", choices = "", placeholder = "Choose control..."),
-              span(class="help-block", "Compare all samples against this control.")
-            ),
-            conditionalPanel(
-              condition = "input.compType == 'Multiple paired Comparisons'",
-              tags$label("Paired Comparisons", style="font-weight:bold;"),
-              layout_column_wrap(
-                width = 1/2,
-                actionButton("add_btn", "Add", class = "btn-primary btn-sm w-100"),
-                actionButton("rm_btn", "Remove", class = "btn-outline-danger btn-sm w-100")
-              ),
-              uiOutput("comparisonBoxes_ui")
-            )
-          )
-        )
-      ), # Ende Sidebar
+      sidebar = workflow_sidebar(workflow_ids$single),
       
       
-        # Hauptbereich Single Plate Analyse mit Tabs
+        # main area of the single plate analysis with its tabs
+        upload_hint("fileUploadedSingle", "Upload a Cq file"),
         navset_pill(
           id = "tabsSingle",
-          nav_panel("Raw Data",
-                    icon = icon("table"),
-                    layout_column_wrap(
-                      width = 1/2,
-                      card(full_screen = TRUE, card_header(tagList(icon("table"), "Imported Data Overview")), card_body(DTOutput("dataSinglePlate") %>% withSpinner())),
+          nav_panel(step_title(workflow_steps$single, "Raw Data"), value = "Raw Data",
+                    uiOutput("summarySingle"),
+                    card_pair(
+                      card(full_screen = TRUE, card_header(tagList(icon("table"), "Imported Data Overview")), card_body(DTOutput("dataSinglePlate", fill = FALSE))),
                       navset_card_underline(
                         full_screen = TRUE,
-                        nav_panel("Plate View", icon = icon("eye"), girafeOutput("plotCtCard", height = "500px") %>% withSpinner(), plate_selection_bar("apply_plate_selection")),
-                        nav_panel("Global Distribution", icon = icon("chart-area"), girafeOutput("plotCtDistrib", height = "500px") %>% withSpinner())
+                        nav_panel("Plate View", icon = icon("eye"), qrat_plot_output("plotCtCard", height = "500px"), plate_selection_bar("apply_plate_selection")),
+                        nav_panel("Global Distribution", icon = icon("chart-area"), qrat_plot_output("plotCtDistrib", height = "500px"))
                       )
                     )
           ),
-          nav_panel("Filtering & Quality",
-                    icon = icon("vial-circle-check"),
-                    layout_column_wrap(
-                      width = 1/2,
-                      card(full_screen = TRUE, card_header(tagList(icon("filter"), "Well Exclusion Review")),
-                           card_body(
-                             p(class="text-muted small mb-2", "Wells excluded by the current filter settings. Switch to 'Manual Filtering' in the sidebar to choose exclusions yourself."),
-                             DTOutput("dataSinglePlateBadRep") %>% withSpinner()
-                           )),
-                      navset_card_underline(
-                        full_screen = TRUE,
-                        nav_panel("Outlier Analysis", girafeOutput("SinglePlateFilterPlot", height = "500px")),
-                        nav_panel("Cq Distribution", girafeOutput("SinglePlateBoxplot", height = "500px")),
-                        nav_panel("MIQE Compliance", uiOutput("SinglePlateMIQEcheck"))
-                      )
-                    )
+          nav_panel(step_title(workflow_steps$single, "Filtering & Quality"), value = "Filtering & Quality",
+                    uiOutput("filterSummarySingle"),
+                    quality_card(list(overview_plot = "SinglePlateOverviewPlot", overview_table = "SinglePlateOverviewTable",
+                                      unused_table = "dataSinglePlateBadRep", unused_count = "unusedCountSingle",
+                                      filter_plot = "SinglePlateFilterPlot", boxplot = "SinglePlateBoxplot", miqe = "SinglePlateMIQEcheck"))
           ),
-          nav_panel("Reference Finder",
-                    icon = icon("list-check"),
-                    layout_column_wrap(
-                      width = 1/2,
-                      navset_card_underline(
-                        full_screen = TRUE,
-                        nav_panel("Ranking Table", DTOutput("ref_ranking_table")),
-                        nav_panel("Stability Plot", girafeOutput("ref_stability_plot"))
-                      ),
-                      card(
-                        fill = FALSE,
-                        card_header("Algorithm Info"),
-                        card_body(
-                          uiOutput("algo_description")
-                        )
-                      ))
+          nav_panel(step_title(workflow_steps$single, "Reference Finder"), value = "Reference Finder",
+                    finder_cards(list(table = "ref_ranking_table", plot = "ref_stability_plot", hint_table = "ref_hint_table",
+                                      hint_plot = "ref_hint_plot", description = "algo_description"))
           ),
 
-          nav_panel("Relative dCq",
-                    icon = icon("chart-bar"),
-                    card(fill = FALSE, full_screen = TRUE, card_header(tagList(icon("chart-bar"), "Gene Expression (dCq)")), card_body(girafeOutput("dcqPlot", height = "500px") %>% withSpinner())),
-                    card(fill = FALSE, full_screen = TRUE, card_header(tagList(icon("list"), "Normalized Data Table")), card_body(DTOutput("ddctAbsolute")))
+          nav_panel(step_title(workflow_steps$single, "Relative dCq"), value = "Relative dCq",
+                    uiOutput("filterNote_dCq"),
+                    result_card(tagList(icon("chart-bar"), "Gene Expression (dCq)"), "dcqPlot", "ddctAbsolute",
+                                overview = list(heatmap = "expressionHeatmap", pca = "expressionPCA", note = "expressionPCANote"))
           ),
-          nav_panel("Relative ddCq",
-                    icon = icon("chart-line"),
-                    card(fill = FALSE, full_screen = TRUE, card_header(tagList(icon("chart-line"), "Relative Expression (Fold Change)")), card_body(girafeOutput("ddctRelGraph2", height = "500px") %>% withSpinner())),
-                    card(fill = FALSE, full_screen = TRUE, card_header(tagList(icon("clipboard-list"), "ddCq Details")), card_body(DTOutput("ddctRelative")))
+          nav_panel(step_title(workflow_steps$single, "Relative ddCq"), value = "Relative ddCq",
+                    uiOutput("filterNote_ddCq"),
+                    result_card(tagList(icon("chart-line"), "Relative Expression (Fold Change)"), "ddctRelGraph2", "ddctRelative")
           ),
 
 
-          nav_panel("Statistics",
-                    icon = icon("calculator"),
-                    card(full_screen = TRUE, card_header(tagList(icon("calculator"), "Limma Statistics Results")), card_body(DTOutput("resultLimma") %>% withSpinner()))
+          nav_panel(step_title(workflow_steps$single, "Statistics"), value = "Statistics",
+                    card(full_screen = TRUE, card_header(tagList(icon("calculator"), "Statistics Results")), card_body(uiOutput("statsBasis"), DTOutput("resultLimma", fill = FALSE))),
+                    global_test_card("globalNote", "resultGlobal")
           )
-        )
+        ),
+        uiOutput("tabsSingle_steps")
 
-        )# Ende layout_sidebar
-      ), # Ende Single Plate Analysis nav_panel
+        )# end layout_sidebar
+      ), # end Single Plate Analysis nav_panel
   
   
   # --- MULTIPLE PLATE ANALYSIS ---
@@ -627,229 +870,44 @@ ui <- page_navbar(
     icon = icon("table-cells-large"),
     layout_sidebar(
       fillable = FALSE, border = FALSE, border_radius = FALSE,
-      sidebar = sidebar(
-        width = 350,
-        title = "Analysis Parameters",
-        
-        # --- 1. RAW DATA MULTI ---
-        conditionalPanel(
-          condition = "input.tabsMulti == 'Raw Data'",
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Data Import"),
-            radioGroupButtons(
-              "SepM", "Data separator", 
-              choices = c("auto", "comma", "tab", "semicolon"), 
-              status = "primary", size = "sm"
-            ),
-            span(class="help-block", "Choose the separator used in the files."),
-            fileInput("plates", "Upload multiple plates (.csv, .txt)", multiple = TRUE, width = "100%"),
-            span(class="help-block", "Hold [Ctrl] or [Cmd] to select multiple files.")
-          )
-        ),
-        
-        # --- 2. FILTERING & QUALITY MULTI ---
-        conditionalPanel(
-          condition = "input.tabsMulti == 'Filtering & Quality'",
-          # Experimental Controls
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Experimental Controls"),
-            virtualSelectInput("NTC_Input_MP", "NTC/RT- Samples", choices = NULL, multiple = TRUE),
-            span(class="help-block", "Exclude NTCs or RT- from calculations.")
-          ),
-          # --- FILTERING STRATEGY MULTI PLATE ---
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Filtering Strategy"),
-            
-            # Auswahl des Modus
-            radioButtons("filterModeMP", NULL, 
-                         choices = c("Automatic Filtering" = "auto", 
-                                     "Manual Filtering" = "manual"),
-                         selected = "auto", inline = TRUE),
-            br(),
-            
-            # --- AUTOMATIC FILTERING UI (MP) ---
-            conditionalPanel(
-              condition = "input.filterModeMP == 'auto'",
-              tags$label("Cq Cut-Off", style="font-weight:500; font-size: 0.9rem;"),
-              sliderInput("maxCtMulti", NULL, min = 0, max = 45, value = c(5, 35)),
-              span(class="help-block", "Cq values outside this range will be excluded."),
-              br(),
-              tags$label("Replicate Variability", style="font-weight:500; font-size: 0.9rem;"),
-              sliderInput("repDevMulti", NULL, min = 0, max = 2, value = 0.3, step = 0.01),
-              span(class="help-block", "Maximum allowed SD of the technical replicates. If exceeded, the replicate furthest from the mean is removed (at least 2 are kept).")
-            ),
-            
-            # --- MANUAL FILTERING UI (MP) ---
-            conditionalPanel(
-              condition = "input.filterModeMP == 'manual'",
-              p("Select specific wells/samples to exclude manually."),
-              actionButton("open_manual_filter_MP", "Select Outliers", icon = icon("list"), class = "btn-primary btn-sm w-100"),
-              br(), br(),
-              uiOutput("manual_filter_status_MP"), # Status Anzeige für MP
-              span(class="help-block", "Data points marked in the list will be removed from analysis.")
-            )
-          )
-        ),
-        
-        # --- 3. INTER-PLATE CALIBRATION ---
-        conditionalPanel(
-          condition = "input.tabsMulti == 'Inter-Plate Calibration'",
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Calibration Calculation"),
-            prettySwitch("Id027", "Use Calibration", status = "success", fill = TRUE, slim = FALSE),
-            virtualSelectInput("IPC", "Select IPC Sample", choices = "", placeholder = "Select..."),
-            span(class="help-block", "Choose the sample present on all plates.")
-          ),
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Calibration Check"),
-            virtualSelectInput("SamplePickerIPCcomparison", "Samples to Plot", choices = "", multiple = TRUE, search = TRUE),
-            span(class="help-block", "Visualize Cq stability across plates.")
-          )
-        ),
-        
-        
-        
-        # --- REFERENCE FINDER SIDEBAR MULTI ---
-        conditionalPanel(
-          condition = "input.tabsMulti == 'Reference Finder'",
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Stability Analysis (Multi-Plate)"),
-            # Auswahl der Kandidaten-Gene für Multi-Plate
-            virtualSelectInput(
-              "ref_candidates_multi", "Select Candidate Genes",
-              choices = NULL, # Wird dynamisch über multiData2() befüllt
-              multiple = TRUE,
-              search = TRUE,
-              placeholder = "Select at least 3 genes..."
-            ),
-            hr(),
-            tags$p(class = "small text-muted mb-2", "Algorithm: geNorm (M value)"),
-            actionButton("run_val_btn_multi", "Run Validation", 
-                         class = "btn-primary w-100", icon = icon("play")),
-            hr(),
-            # Quick-Action für Multi-Plate
-            helpText("Apply the most stable genes to your Multi-Plate analysis."),
-            actionButton("apply_best_ref_multi", "Apply Top Genes as Refs", 
-                         class = "btn-outline-success btn-sm w-100")
-          )
-        ),
-        
-        
-        # ---  RELATIVE dCq and ddCq Multi---
-        conditionalPanel(
-          condition = "input.tabsMulti=='Relative dCq' || input.tabsMulti=='Relative ddCq'",
-          # Data Selection
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Normalization & Grouping"),
-            virtualSelectInput("RefsM", "Reference Gene(s)", choices = "", multiple = TRUE, placeholder = "Select..."),
-            hr(),
-            checkboxInput("groupSamplesMulti", "Group Biological Replicates", FALSE),
-            conditionalPanel(
-              condition = "input.groupSamplesMulti == true",
-              actionButton("open_grouping_modalMulti", "Configure Groups", class = "btn-primary btn-sm w-100"),
-              p(class="help-block", "Define groups and assign samples. Each sample then counts as one biological replicate (mean of its technical replicates).")
-            ),
-            hr(),
-          )),
-        
-        
-        # --- 4. RELATIVE dCq MULTI ---
-        conditionalPanel(
-          condition = "input.tabsMulti == 'Relative dCq'",
-          plot_settings_sidebar("Multi", "Multi", "download_plot_MultiAbs", c("RQ", "dCq", "-dCq"), c("pdf", "svg", "png"))
-        ),
-        
-        # --- 5. RELATIVE ddCq MULTI ---
-        conditionalPanel(
-          condition = "input.tabsMulti == 'Relative ddCq'",
-          plot_settings_sidebar("DDCtMulti", "DDCtMulti", "download_plot_MultiRel", c("Fold Change", "ddCt"), c("png", "svg", "pdf"), calibrator = tagList(virtualSelectInput("MockM", "Calibrator (Control)", choices = NULL, placeholder = "Select baseline..."), span(class="help-block", "The baseline sample for ddCq."), hr()))
-        ),
-        
-        # --- 6. STATISTICAL ANALYSIS MULTI ---
-        conditionalPanel(
-          condition = "input.tabsMulti == 'Statistics'",
-          # Analysis Input
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Analysis Input"),
-            virtualSelectInput("limma_inputMulti", "Linear Model Input", choices = c("dCq"))
-          ),
-          # Parameters
-          tags$div(
-            class = "sidebar-section",
-            tags$h6("Parameters"),
-            virtualSelectInput("adjustMethodMulti", "P-Value Adjustment", choices = c("BH", "Holm", "Bonferroni")),
-            br(),
-            radioButtons("compTypeM", "Comparison Type", choices = c("Single Comparison", "Multiple paired Comparisons")),
-            hr(),
-            # Comparison Setup
-            conditionalPanel(
-              condition = "input.compTypeM == 'Single Comparison'",
-              virtualSelectInput("CompsM", "Comparison Reference", choices = "", placeholder = "Choose control..."),
-              span(class="help-block", "Compare all samples against this control.")
-            ),
-            conditionalPanel(
-              condition = "input.compTypeM == 'Multiple paired Comparisons'",
-              tags$label("Paired Comparisons", style="font-weight:bold;"),
-              layout_column_wrap(
-                width = 1/2,
-                actionButton("add_btnM", "Add", class = "btn-primary btn-sm w-100"),
-                actionButton("rm_btnM", "Remove", class = "btn-outline-danger btn-sm w-100")
-              ),
-              uiOutput("comparisonBoxesM_ui")
-            )
-          )
-        )
-      ),
+      sidebar = workflow_sidebar(workflow_ids$multi),
       
-      # Hauptbereich Multi Plate
+      # main area of the multiple plate analysis with its tabs
+      upload_hint("fileUploadedMulti", "Upload the Cq files of all plates"),
       navset_pill(
         id = "tabsMulti",
 
         # --- TAB 1: RAW DATA ---
         nav_panel(
-          title = "Raw Data",
-          icon = icon("table"),
+          title = step_title(workflow_steps$multi, "Raw Data"), value = "Raw Data",
           conditionalPanel(
             condition = "output.fileUploadedMulti",
-            layout_column_wrap(
-              width = 1/2,
+            uiOutput("summaryMulti"),
+            card_pair(
               card(
                 full_screen = TRUE,
                 card_header(tagList(icon("table"), "Imported Multi-Plate Data")),
-                card_body(DTOutput("multiplePlatesData") %>% withSpinner())
+                card_body(DTOutput("multiplePlatesData", fill = FALSE))
               ),
               navset_card_underline(
                 full_screen = TRUE,
                 nav_panel(
                   title = "Plate View",
                   icon = icon("eye"),
-                  # Plattenauswahl als Toolbar über dem Plot
-                  div(
-                    class = "d-flex justify-content-between align-items-center gap-2",
-                    tags$span("Cq per Plate", class = "fw-semibold"),
-                    virtualSelectInput(
-                      "PlateSelect",
-                      label = NULL,
-                      choices = "",
-                      placeholder = "Select Plate",
-                      width = "180px"
-                    )
+                  # which plate the plate view shows: toolbar with a label tied to the select (for = its id);
+                  # toolbar_input_select() of bslib 0.12.0 gives its wrapper and its <select> the same id
+                  toolbar(
+                    align = "right", gap = "0.5rem",
+                    tags$label("Plate", `for` = "PlateSelect", class = "fw-semibold mb-0"),
+                    qrat_select("PlateSelect", label = NULL, choices = character(0), width = "110px")
                   ),
-                  girafeOutput("MultiplotCtCard", height = "500px"),
+                  qrat_plot_output("MultiplotCtCard", height = "500px"),
                   plate_selection_bar("apply_plate_selection_MP", "Selection applies to the plate shown; exclusions on other plates are kept.")
                 ),
                 nav_panel(
                   title = "Global Distribution",
                   icon = icon("chart-area"),
-                  girafeOutput("MultiplotCtDistrib", height = "500px")
+                  qrat_plot_output("MultiplotCtDistrib", height = "500px")
                 )
               )
             )
@@ -858,56 +916,42 @@ ui <- page_navbar(
 
         # --- TAB 2: FILTERING & QUALITY ---
         nav_panel(
-          title = "Filtering & Quality",
-          icon = icon("vial-circle-check"),
+          title = step_title(workflow_steps$multi, "Filtering & Quality"), value = "Filtering & Quality",
           conditionalPanel(
             condition = "output.fileUploadedMulti",
-            layout_column_wrap(
-              width = 1/2,
-              card(
-                full_screen = TRUE,
-                card_header(tagList(icon("filter"), "Well Exclusion Review")),
-                card_body(
-                  p(class="text-muted small mb-2", "Wells excluded by the current filter settings (all plates). Switch to 'Manual Filtering' in the sidebar to choose exclusions yourself."),
-                  DTOutput("dataMultiplePlatesBadRep") %>% withSpinner()
-                )
-              ),
-              navset_card_underline(
-                full_screen = TRUE,
-                nav_panel("Outlier Analysis", girafeOutput("MultiplePlatesFilterPlot", height = "500px")),
-                nav_panel("Cq Distribution", girafeOutput("MultiplePlatesBoxplot", height = "500px")),
-                nav_panel("MIQE Compliance", uiOutput("MultiplePlateMIQEcheck"))
-              )
-            )
+            uiOutput("filterSummaryMulti"),
+            quality_card(list(overview_plot = "MultiplePlatesOverviewPlot", overview_table = "MultiplePlatesOverviewTable",
+                              unused_table = "dataMultiplePlatesBadRep", unused_count = "unusedCountMulti",
+                              filter_plot = "MultiplePlatesFilterPlot", boxplot = "MultiplePlatesBoxplot", miqe = "MultiplePlateMIQEcheck"),
+                         all_plates = TRUE)
           )
         ),
 
         # --- TAB 3: INTER-PLATE CALIBRATION ---
         nav_panel(
-          title = "Inter-Plate Calibration",
-          icon = icon("scale-balanced"),
+          title = step_title(workflow_steps$multi, "Inter-Plate Calibration"), value = "Inter-Plate Calibration",
           conditionalPanel(
             condition = "output.fileUploadedMulti",
 
-            # 2:1 - links die Analyse, rechts die Methodik (auf kleinen Bildschirmen untereinander)
+            # 2:1 - analysis on the left, method on the right; below each other in windows under 1200 px
             layout_columns(
-              col_widths = c(8, 4),
+              col_widths = breakpoints(md = 12, xl = c(8, 4)),
               navset_card_underline(
                 full_screen = TRUE,
-                # Tab 1: Die Roh-IPCs
+                # Tab 1: the raw IPC values
                 nav_panel(
                   title = "Inter-Plate Calibrators",
-                  DTOutput("extractedIPCsTable")
+                  DTOutput("extractedIPCsTable", fill = FALSE)
                 ),
-                # Tab 2: Der visuelle Check
+                # Tab 2: the visual check
                 nav_panel(
                   title = "Calibration Check Plot",
-                  girafeOutput("plotIPCcomparison", height = "550px")
+                  qrat_plot_output("plotIPCcomparison", height = "550px")
                 ),
-                # Tab 3: Die berechneten Faktoren
+                # Tab 3: the calculated factors
                 nav_panel(
                   title = "Calibration Factors",
-                  DTOutput("tableCalibrationFactors") %>% withSpinner()
+                  DTOutput("tableCalibrationFactors", fill = FALSE)
                 )
               ),
               card(
@@ -918,12 +962,12 @@ ui <- page_navbar(
               )
             ),
 
-            # UNTERER BEREICH: Die resultierenden Daten
+            # LOWER PART: the resulting data
             card(
               full_screen = TRUE,
               card_header(tagList(icon("table"), "Full Calibrated Data Table")),
               card_body(
-                DTOutput("interPlateCalibration")
+                DTOutput("interPlateCalibration", fill = FALSE)
               )
             )
           )
@@ -931,69 +975,43 @@ ui <- page_navbar(
 
 
         # --- REFERENCE FINDER MAIN MULTI ---
-        nav_panel("Reference Finder",
-                  icon = icon("list-check"),
-                  layout_column_wrap(
-                    width = 1/2,
-                    # Eigene IDs für die Multi-Plate Outputs
-                    navset_card_underline(
-                      full_screen = TRUE,
-                      nav_panel("Ranking Table", DTOutput("ref_ranking_table_multi")),
-                      nav_panel("Stability Plot", girafeOutput("ref_stability_plot_multi"))
-                    ),
-                    card(
-                      fill = FALSE,
-                      card_header("Algorithm Info"),
-                      card_body(
-                        uiOutput("algo_description_multi")
-                      )
-                    )
-                  )
+        nav_panel(step_title(workflow_steps$multi, "Reference Finder"), value = "Reference Finder",
+                  finder_cards(list(table = "ref_ranking_table_multi", plot = "ref_stability_plot_multi",
+                                    hint_table = "ref_hint_table_multi", hint_plot = "ref_hint_plot_multi",
+                                    description = "algo_description_multi"))
         ),
 
 
-        # --- TAB 4: RELATIVE dCq ---
+        # --- TAB 5: RELATIVE dCq ---
         nav_panel(
-          title = "Relative dCq",
-          icon = icon("chart-column"),
-            card(fill = FALSE, full_screen = TRUE,
-              card_header(tagList(icon("chart-bar"), "Gene Expression (dCq)")),
-              card_body(girafeOutput("ddctMultiAbsGraph", height = "500px") %>% withSpinner())
-            ),
-            card(fill = FALSE, full_screen = TRUE,
-              card_header(tagList(icon("list"), "Normalized Data Table")),
-              card_body(DTOutput("ddctAbsoluteMulti"))
-            )
+          title = step_title(workflow_steps$multi, "Relative dCq"), value = "Relative dCq",
+            uiOutput("filterNote_dCqMulti"),
+            result_card(tagList(icon("chart-bar"), "Gene Expression (dCq)"), "ddctMultiAbsGraph", "ddctAbsoluteMulti",
+                        overview = list(heatmap = "expressionHeatmapMulti", pca = "expressionPCAMulti", note = "expressionPCANoteMulti"))
         ),
 
-        # --- TAB 5: RELATIVE ddCq ---
+        # --- TAB 6: RELATIVE ddCq ---
         nav_panel(
-          title = "Relative ddCq",
-          icon = icon("chart-line"),
-            card(fill = FALSE, full_screen = TRUE,
-              card_header(tagList(icon("chart-line"), "Relative Expression (Fold Change)")),
-              card_body(girafeOutput("ddctRelGraphMulti", height = "500px") %>% withSpinner())
-            ),
-            card(fill = FALSE, full_screen = TRUE,
-              card_header(tagList(icon("clipboard-list"), "ddCq Details")),
-              card_body(DTOutput("ddctRelativeMulti"))
-            )
+          title = step_title(workflow_steps$multi, "Relative ddCq"), value = "Relative ddCq",
+            uiOutput("filterNote_ddCqMulti"),
+            result_card(tagList(icon("chart-line"), "Relative Expression (Fold Change)"), "ddctRelGraphMulti", "ddctRelativeMulti")
         ),
 
-        # --- TAB 6: STATISTICAL ANALYSIS ---
+        # --- TAB 7: STATISTICAL ANALYSIS ---
         nav_panel(
-          title = "Statistics",
-          icon = icon("calculator"),
+          title = step_title(workflow_steps$multi, "Statistics"), value = "Statistics",
           card(
             full_screen = TRUE,
-            card_header(tagList(icon("calculator"), "Limma Statistics Results")),
+            card_header(tagList(icon("calculator"), "Statistics Results")),
             card_body(
-              p("Statistical analysis of differentially expressed genes for multi-plate experiments."),
-              DTOutput("resultLimmaMulti") %>% withSpinner()
+              uiOutput("statsBasisMulti"),
+              DTOutput("resultLimmaMulti", fill = FALSE)
             )
-          )
+          ),
+          global_test_card("globalNoteMulti", "resultGlobalMulti")
         )
-      )
+      ),
+      uiOutput("tabsMulti_steps")
     )
   ),
     
@@ -1003,4 +1021,4 @@ ui <- page_navbar(
       icon = icon("circle-question"), 
       includeHTML("help.html")
     )
-    ) # Ende page_navbar
+    ) # end page_navbar

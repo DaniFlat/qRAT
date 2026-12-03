@@ -1,0 +1,13 @@
+Well,Sample,Gene,Cq
+A1,Control,GAPDH,18.2
+A2,Control,GAPDH,18.3
+A3,Control,GAPDH,18.1
+A4,Control,TP53,24.6
+A5,Control,TP53,24.5
+A6,Control,TP53,24.7
+B1,Treated,GAPDH,18.4
+B2,Treated,GAPDH,18.2
+B3,Treated,GAPDH,18.3
+B4,Treated,TP53,22.6
+B5,Treated,TP53,22.4
+B6,Treated,TP53,22.7

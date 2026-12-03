@@ -9,6 +9,19 @@
 
 ---
 
+## ✨ Features
+
+* **Single and multiple plates** with inter-plate calibration, one quality filter (Cq range, replicate SD, minimum valid replicates, wells excluded by hand), a replicate overview and an MIQE check of the technical replicates
+* **Relative quantification** (dCq, ddCq, fold change) with one or several reference genes; optional **primer efficiency correction** per gene (equivalent to the Pfaffl method), with the efficiency calculated from a dilution series if wanted
+* **Reference gene finder** with geNorm, NormFinder and BestKeeper
+* **Statistics** with limma (default), Welch t-test or Wilcoxon test, matched samples, a global test for three or more samples, adjusted p-values
+* **Sample overview** with heatmap and PCA as quality check
+* **Plots** with colour-blind safe palette, SD or SEM, symmetric or asymmetric error bars, single replicates, log axes; export as PDF, SVG or PNG
+* **Report** of an analysis as one HTML file (parameters, tables, plots, software versions) and **settings files** to repeat an analysis
+* Reads text, Excel and RDML files or pasted tables with sample, gene/target and Cq/Ct (well optional), e.g. exports from QuantStudio/StepOne and Bio-Rad CFX, also with one column per gene; unknown columns are assigned in a dialog; example data can be loaded with one click
+
+---
+
 ## 🌐 Web Application
 
 The easiest way to use qRAT is via the hosted web interface:
@@ -28,10 +41,10 @@ if (!require("BiocManager", quietly = TRUE))
     install.packages("BiocManager")
 
 pkgs <- c(
-  "shiny", "shinyjs", "shinyWidgets", "shinycssloaders", "shinyjqui", "bslib", "bsicons", "waiter",
-  "ggplot2", "ggiraph", "svglite", "dplyr", "tidyr", "data.table", "DT", "rlang", "xfun",
-  "ggpubr", "scales", "RColorBrewer", "viridisLite", "ctrlGene", "magrittr", "pkgload",
-  "HTqPCR", "ddCt", "limma"
+  "shiny", "shinyWidgets", "shinyjqui", "bslib", "bsicons",
+  "ggplot2", "ggiraph", "svglite", "dplyr", "tidyr", "data.table", "DT", "rlang",
+  "scales", "RColorBrewer", "viridisLite", "ctrlGene", "jsonlite", "htmltools", "readxl", "xml2", "zip", "pkgload",
+  "Biobase", "ddCt", "limma"
 )
 
 BiocManager::install(pkgs)

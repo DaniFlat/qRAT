@@ -1,5 +1,5 @@
 # Faulty or unusual uploads must not end the session (an observer error closes a Shiny session)
-# and should still give results where possible.
+# and should give results where possible.
 
 write_lines_tmp <- function(lines, ext = "csv") {
   f <- tempfile(fileext = paste0(".", ext))
@@ -9,7 +9,7 @@ write_lines_tmp <- function(lines, ext = "csv") {
 base_lines <- function() readLines(testdata("single_plate.csv"))
 
 upload_single <- function(session, f) {
-  session$setInputs(Sep = "auto", filterMode = "auto", maxCt = c(5, 35), repDev = 0.3, NTC_Input = NULL,
+  session$setInputs(Sep = "auto", useCqRange = TRUE, useRepSD = TRUE, maxCt = c(5, 35), repDev = 0.3, NTC_Input = NULL,
                     groupSamples = FALSE, compType = "Single Comparison", limma_input = "dCq", adjustMethod = "BH")
   session$setInputs(dtfile = data.frame(name = basename(f), size = file.size(f), type = "", datapath = f))
 }
@@ -84,7 +84,7 @@ test_that("multi plate: a plate without Cq column is excluded instead of analyse
   p2 <- readLines(testdata("plate_2.csv"))
   f2 <- write_lines_tmp(sub(",[^,]*$", "", p2))
   quietly(testServer(server, {
-    session$setInputs(SepM = "auto", filterModeMP = "auto", maxCtMulti = c(5, 35), repDevMulti = 0.3, NTC_Input_MP = NULL,
+    session$setInputs(SepM = "auto", useCqRangeMP = TRUE, useRepSDMP = TRUE, maxCtMulti = c(5, 35), repDevMulti = 0.3, NTC_Input_MP = NULL,
                       groupSamplesMulti = FALSE, compTypeM = "Single Comparison", limma_inputMulti = "dCq",
                       adjustMethodMulti = "BH", Id027 = FALSE, IPC = "IPC")
     session$setInputs(plates = upload(testdata("plate_1.csv"), f2))

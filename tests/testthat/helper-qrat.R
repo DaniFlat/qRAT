@@ -1,4 +1,7 @@
 # Shared helpers for the qRAT tests.
+# qRAT imports its packages instead of attaching them; the tests call testServer() and %>% directly.
+library(shiny)
+library(dplyr, warn.conflicts = FALSE)
 # Test data: tests/testdata/single_plate.csv (one plate, samples C/T, 8 genes) and
 # tests/testdata/plate_1.csv + plate_2.csv (two plates incl. an IPC sample "IPC").
 
@@ -17,7 +20,7 @@ set_inputs <- function(session, defaults, ...) {
 
 # start a single-plate session with the test plate loaded
 setup_single <- function(session, ...) {
-  set_inputs(session, list(Sep = "auto", filterMode = "auto", maxCt = c(5, 35), repDev = 0.3, NTC_Input = NULL,
+  set_inputs(session, list(Sep = "auto", useCqRange = TRUE, useRepSD = TRUE, maxCt = c(5, 35), repDev = 0.3, NTC_Input = NULL,
                            groupSamples = FALSE, compType = "Single Comparison", limma_input = "dCq", adjustMethod = "BH"), ...)
   session$setInputs(dtfile = upload(testdata("single_plate.csv")))
   session$setInputs(Refs = "ref G", Mock = "C", Comps = "C")
@@ -25,7 +28,7 @@ setup_single <- function(session, ...) {
 
 # start a multi-plate session with both test plates loaded
 setup_multi <- function(session, ...) {
-  set_inputs(session, list(SepM = "auto", filterModeMP = "auto", maxCtMulti = c(5, 35), repDevMulti = 0.3, NTC_Input_MP = NULL,
+  set_inputs(session, list(SepM = "auto", useCqRangeMP = TRUE, useRepSDMP = TRUE, maxCtMulti = c(5, 35), repDevMulti = 0.3, NTC_Input_MP = NULL,
                            groupSamplesMulti = FALSE, compTypeM = "Single Comparison", limma_inputMulti = "dCq",
                            adjustMethodMulti = "BH", Id027 = FALSE, IPC = "IPC"), ...)
   session$setInputs(plates = upload(testdata("plate_1.csv"), testdata("plate_2.csv")))
