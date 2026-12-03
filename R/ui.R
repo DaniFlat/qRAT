@@ -60,8 +60,8 @@ quality_card <- function(ids, all_plates = FALSE) {
                 paste0("Wells that are not part of the analysis", if (all_plates) " (all plates)", ", with the reason. "),
                 "\"No Cq value\" means the file has no value for the well; nothing was removed there."),
               DTOutput(ids$unused_table, fill = FALSE)),
-    nav_panel("Outlier Analysis", qrat_plot_output(ids$filter_plot, height = "500px")),
-    nav_panel("Cq Distribution", qrat_plot_output(ids$boxplot, height = "500px")),
+    nav_panel("Wells per Sample", qrat_plot_output(ids$filter_plot, height = "500px")),
+    nav_panel("Variation within Samples", qrat_plot_output(ids$boxplot, height = "500px")),
     nav_panel("MIQE Compliance", uiOutput(ids$miqe))
   )
 }
@@ -182,18 +182,18 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       ),
       layout_column_wrap(
         width = 1/2,
-        qrat_select(paste0("scale", sfx), with_tip("Y-Axis", "Linear or logarithmic axis. Fold changes and relative quantities are ratios, so a log axis shows up- and down-regulation symmetrically. dCq and ddCq are log2 values already and are always shown on a linear axis."), choices = c("linear" = "normal", "log10", "log2"), selected = scale_default),
+        qrat_select(paste0("scale", sfx), with_tip("Y-Axis", "Linear or logarithmic axis. Fold changes and relative quantities are ratios, so a log axis shows up- and down-regulation symmetrically. It has no zero: the bars start at the lower end of the axis and the error bars are those of the dCq or ddCq value. dCq and ddCq are log2 values already and are always shown on a linear axis."), choices = c("linear" = "normal", "log10", "log2"), selected = scale_default),
         qrat_select(paste0("error_type", sfx), with_tip("Error Type", "SD: spread of the replicates. SEM: uncertainty of the mean. Both include the reference gene. With grouped samples they describe the biological replicates, otherwise the technical replicates."), choices = c("SD" = "sd", "SEM" = "sem"))
       ),
       # one switch per line: side by side their labels wrap in the narrow sidebar (.switch-list in the styles)
       div(
         class = "switch-list",
         input_switch(paste0("ShowErrorBar", sfx), "Error Bars", FALSE),
-        input_switch(paste0("asym_error", sfx), with_tip("Asymmetric Error", "For relative quantity and fold change: error bars from the error of the dCq or ddCq value, carried over to the linear scale. The upper bar is then longer than the lower one."), FALSE),
+        input_switch(paste0("asym_error", sfx), with_tip("Asymmetric Error", "For relative quantity and fold change: error bars from the error of the dCq or ddCq value, carried over to the linear scale. The upper bar is then longer than the lower one. On a logarithmic axis the error bars are always drawn this way."), FALSE),
         input_switch(paste0("show_points", sfx), with_tip("Replicates", "Shows the single replicates as points (biological replicates if samples are grouped). On a linear axis the bar is their geometric mean."), FALSE),
-        input_switch(paste0("show_ref_line", sfx), with_tip("Ref. Line", "Dashed line at the level of the calibrator: 1 for fold change and relative quantity, 0 for dCq and ddCq."), FALSE),
+        input_switch(paste0("show_ref_line", sfx), with_tip("Ref. Line", "Dashed line at 1 for fold change and relative quantity, at 0 for dCq and ddCq. In the tab Relative ddCq this is the level of the calibrator, in the tab Relative dCq the level of the reference gene(s). The axis is extended to the line if necessary."), FALSE),
         input_switch(paste0("facet_by_gene", sfx), "Facet by Gene", FALSE),
-        input_switch(paste0("show_significance", sfx), with_tip("Significance (*)", "Labels from the Statistics tab (adjusted p-value): ns > 0.05, * <= 0.05, ** <= 0.01, *** <= 0.001, **** <= 0.0001. Set the comparison there."), FALSE)
+        input_switch(paste0("show_significance", sfx), with_tip("Significance (*)", "Labels from the Statistics tab (adjusted p-value): ns > 0.05, * <= 0.05, ** <= 0.01, *** <= 0.001, **** <= 0.0001. Set the comparison there; it follows the calibrator until another comparison reference is chosen."), FALSE)
       ),
       conditionalPanel(
         paste0("input.show_significance", sfx),
@@ -222,7 +222,7 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       ),
       layout_column_wrap(
         width = 1/2,
-        textInput(paste0("legendTitle", sfx), "Legend Title"),
+        textInput(paste0("legendTitle", sfx), "Legend Title", placeholder = "none"),
         qrat_select(paste0("legendPosition", sfx), "Position", choices = c("right", "none"))
       ),
       orderInput(paste0("x_order", sfx), with_tip("Sample Ordering", "Drag and drop to reorder."), items = NULL, width = "100%"),
@@ -403,7 +403,7 @@ workflow_sidebar <- function(w) {
     # --- Reference Finder ---
     on_tab("Reference Finder",
       sidebar_section(w$finder_title,
-        qrat_multiselect(w$candidates, "Select Candidate Genes", placeholder = "Select at least 3 genes..."),
+        qrat_multiselect(w$candidates, "Select Candidate Genes", placeholder = "Select 3 or more genes..."),
         hr(),
         qrat_select(w$method, "Algorithm", choices = c("geNorm", "NormFinder", "BestKeeper")),
         actionButton(w$run_val, "Run Validation", class = "btn-primary w-100", icon = icon("play")),
@@ -462,7 +462,7 @@ workflow_sidebar <- function(w) {
 
     # --- plot settings of the two result tabs ---
     on_tab("Relative dCq",
-      plot_settings_sidebar(w$dcq$sfx, w$dcq$exp, w$dcq$download, c("RQ", "dCq", "-dCq"), c("pdf", "svg", "png"))
+      plot_settings_sidebar(w$dcq$sfx, w$dcq$exp, w$dcq$download, c("RQ", "dCq", "-dCq"), c("png", "svg", "pdf"))
     ),
     on_tab("Relative ddCq",
       plot_settings_sidebar(
@@ -820,22 +820,30 @@ ui <- page_navbar(
         upload_hint("fileUploadedSingle", "Upload a Cq file"),
         navset_pill(
           id = "tabsSingle",
+          # as in the multiple plate analysis the cards of the first two steps appear with the data: before the upload
+          # there is the hint above, not a row of empty cards
           nav_panel(step_title(workflow_steps$single, "Raw Data"), value = "Raw Data",
-                    uiOutput("summarySingle"),
-                    card_pair(
-                      card(full_screen = TRUE, card_header(tagList(icon("table"), "Imported Data Overview")), card_body(DTOutput("dataSinglePlate", fill = FALSE))),
-                      navset_card_underline(
-                        full_screen = TRUE,
-                        nav_panel("Plate View", icon = icon("eye"), qrat_plot_output("plotCtCard", height = "500px"), plate_selection_bar("apply_plate_selection")),
-                        nav_panel("Global Distribution", icon = icon("chart-area"), qrat_plot_output("plotCtDistrib", height = "500px"))
+                    conditionalPanel(
+                      condition = "output.fileUploadedSingle",
+                      uiOutput("summarySingle"),
+                      card_pair(
+                        card(full_screen = TRUE, card_header(tagList(icon("table"), "Imported Data Overview")), card_body(DTOutput("dataSinglePlate", fill = FALSE))),
+                        navset_card_underline(
+                          full_screen = TRUE,
+                          nav_panel("Plate View", icon = icon("eye"), qrat_plot_output("plotCtCard", height = "500px"), plate_selection_bar("apply_plate_selection")),
+                          nav_panel("Global Distribution", icon = icon("chart-area"), qrat_plot_output("plotCtDistrib", height = "500px"))
+                        )
                       )
                     )
           ),
           nav_panel(step_title(workflow_steps$single, "Filtering & Quality"), value = "Filtering & Quality",
-                    uiOutput("filterSummarySingle"),
-                    quality_card(list(overview_plot = "SinglePlateOverviewPlot", overview_table = "SinglePlateOverviewTable",
-                                      unused_table = "dataSinglePlateBadRep", unused_count = "unusedCountSingle",
-                                      filter_plot = "SinglePlateFilterPlot", boxplot = "SinglePlateBoxplot", miqe = "SinglePlateMIQEcheck"))
+                    conditionalPanel(
+                      condition = "output.fileUploadedSingle",
+                      uiOutput("filterSummarySingle"),
+                      quality_card(list(overview_plot = "SinglePlateOverviewPlot", overview_table = "SinglePlateOverviewTable",
+                                        unused_table = "dataSinglePlateBadRep", unused_count = "unusedCountSingle",
+                                        filter_plot = "SinglePlateFilterPlot", boxplot = "SinglePlateBoxplot", miqe = "SinglePlateMIQEcheck"))
+                    )
           ),
           nav_panel(step_title(workflow_steps$single, "Reference Finder"), value = "Reference Finder",
                     finder_cards(list(table = "ref_ranking_table", plot = "ref_stability_plot", hint_table = "ref_hint_table",

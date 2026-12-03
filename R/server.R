@@ -22,6 +22,20 @@ server <- function(input, output, session) {
     if (length(v) > 0 && all(v %in% choices)) v else default
   }
 
+  ## the comparison reference of the statistics follows the calibrator (see follows_calibrator() in inputs.R)
+  follow_calibrator <- function(mock_id, comps_id) {
+    last <- NULL
+    observeEvent(input[[mock_id]], {
+      mock <- input[[mock_id]]
+      if (follows_calibrator(mock, input[[comps_id]], last, restored_values[[mock_id]], restored_values[[comps_id]])) {
+        updateSelectInput(session, comps_id, selected = mock)
+      }
+      last <<- mock
+    })
+  }
+  follow_calibrator("Mock", "Comps")
+  follow_calibrator("MockM", "CompsM")
+
 
   ## files to analyse (upload, pasted data or example data), shaped like a fileInput value (name, datapath)
   example_files <- function(names) {
@@ -261,7 +275,10 @@ server <- function(input, output, session) {
     info2 <- multiData()$data
     if (is.null(info2)) return(NULL)
     if (isTRUE(input$Id027)) {
-      req(input$IPC)
+      # a hint in the result views instead of empty cards
+      validate(need(nzchar(or_default(input$IPC, "")), paste(
+        "Inter-plate calibration is switched on, but no calibrator is chosen:",
+        "select the IPC sample in the tab Inter-Plate Calibration or switch the calibration off.")))
       info2 <- info2[!(info2$Sample %in% input$IPC), ]
     }
     info2
@@ -330,6 +347,11 @@ server <- function(input, output, session) {
   # ddCq needs a calibrator among the current samples and a reference gene; empty result otherwise
   valid_choice <- function(mock, refs, samples) {
     length(mock) == 1 && isTRUE(mock %in% samples) && length(refs) > 0
+  }
+  # the result tables and plots say what is missing instead of staying empty
+  need_result <- function(info, refs) {
+    validate(need(length(refs) > 0, "No results yet: choose the reference gene(s) in the sidebar."))
+    validate(need(!is.null(info), "No results yet: choose the calibrator (control) in the sidebar of the tab Relative ddCq."))
   }
 
   # list(relative, absolute, units_abs, units_rel, basis) - see ddct_tables() in quantification.R
@@ -509,7 +531,8 @@ server <- function(input, output, session) {
     # one notice for all design problems; it stays until it is closed or the next data set has none
     send_if_changed("design_single", issues, function() {
       if (length(issues) > 0) {
-        notify(tagList(tags$b("Plate design: "), paste(issues, collapse = " ")), type = "error", id = "design_single")
+        # a remark on the layout, not an error: the analysis runs with what was measured
+        notify(tagList(tags$b("Plate design: "), paste(issues, collapse = " ")), type = "warning", duration = NA, id = "design_single")
       } else {
         hide_toast("design_single")
       }
@@ -751,7 +774,7 @@ server <- function(input, output, session) {
   sample_overview_outputs <- function(heat_id, pca_id, note_id, data) {
     output[[heat_id]] <- renderGirafe({
       em <- data()
-      req(em)
+      validate(need(!is.null(em), "No dCq values yet: choose the reference gene(s) first."))
       expression_heatmap(em)
     })
     pca <- reactive(expression_pca(data()))
@@ -786,12 +809,10 @@ server <- function(input, output, session) {
   
   output$ddctAbsolute <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- resultDdct()
-    if (is.null(info)) {
-      return(NULL)
-    }
+    need_result(info, input$Refs)
     
     info$absolute %>%
-      mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+      display_numbers() %>%
       rename(dCq = dCt, dCq.sd = dCt.sd, dCq.sem = dCt.sem, RQ = expr, RQ.sd = expr.sd, RQ.sem = expr.sem)
   })
   
@@ -830,7 +851,7 @@ server <- function(input, output, session) {
     axis_text_size <- get_input("axis_text_size") %||% 10
     xTextAngle     <- get_input("xTextAngle") %||% 0
     plotTitle      <- get_input("plotTitle") %||% ""
-    legendTitle    <- get_input("legendTitle") %||% "Gene"
+    legendTitle    <- get_input("legendTitle") %||% ""   # empty field: the legend has no title
     legendPosition <- or_default(get_input("legendPosition"), "right")
     scalePick      <- or_default(get_input("scale"), "normal")
     # dCq and ddCq are log2 values already and can be zero or negative: a log axis is only for RQ and fold change
@@ -884,11 +905,19 @@ server <- function(input, output, session) {
       df$err_high <- val_vec + err_vec
     }
     
+    # error bars that are not symmetric around the value are named by their ends
+    asymmetric <- isTRUE(any(abs(df$err_low + df$err_high - 2 * val_vec) > 1e-9 * pmax(abs(val_vec), 1), na.rm = TRUE))
+    error_text <- if (asymmetric) {
+      paste0("<br><b>Error bar:</b> ", ifelse(is.na(df$err_low), "&ndash; (no SD)", paste0(display_number(df$err_low), " &ndash; ", display_number(df$err_high))))
+    } else {
+      paste0("<br><b>Error:</b> ", ifelse(is.na(err_vec), "&ndash; (no SD)", display_number(err_vec)))
+    }
+
     df$tooltip_text <- paste0(
       "<b>Sample:</b> ", df$Sample,
       "<br><b>Gene:</b> ", df$Gene,
-      "<br><b>Value:</b> ", round(val_vec, 3),
-      "<br><b>Error:</b> ", ifelse(is.na(err_vec), "&ndash; (no SD)", round(err_vec, 3)),
+      "<br><b>Value:</b> ", display_number(val_vec),
+      error_text,
       if (!is.null(df$n)) paste0("<br><b>n:</b> ", df$n) else ""
     )
     df$hover_id <- paste(df$Sample, df$Gene, sep = " / ")
@@ -930,36 +959,48 @@ server <- function(input, output, session) {
       )
     }
     
+    # 7c. reference line: 1 for ratios (RQ, fold change), 0 for dCq and ddCq
+    ref_line <- if (isTRUE(get_input("show_ref_line"))) { if (PlotDataCol %in% c("expr", "FC")) 1 else 0 }
+
+    # 7d. logarithmic axis: the bars start below everything that is drawn for them
+    log_axis <- scalePick != "normal"
+    baseline <- if (log_axis && PlotType == "Bar Chart") {
+      log_baseline(c(val_vec, if (isTRUE(get_input("ShowErrorBar"))) c(df$err_low, df$err_high), points$value, ref_line), scalePick)
+    }
+
     # 8. Appearance and ggpubr
-    p <- p + scale_fill_manual(values = colourpalette) + 
+    p <- p + scale_fill_manual(values = colourpalette) +
       scale_color_manual(values = colourpalette)
     
-    if (isTRUE(get_input("show_ref_line"))) {
-      intercept_val <- if(grepl("Fold|RQ|Relative", yTitle, ignore.case = TRUE)) 1 else 0
-      p <- p + geom_hline(yintercept = intercept_val, linetype = "dashed", color = "grey50")
+    if (!is.null(ref_line)) {
+      # the axis is extended to the line: with all values on one side of it the line would lie outside the plot
+      p <- p + geom_hline(yintercept = ref_line, linetype = "dashed", color = "grey50") + expand_limits(y = ref_line)
     }
     
     # 9. Significance labels
     if (isTRUE(get_input("show_significance")) && !is.null(stats_df)) {
       stats_df$signif <- signif_symbol(stats_df$adj.p.value) # same symbols as in the statistics table
       text_size <- axis_text_size * 0.35
-      log_axis <- scalePick != "normal"
       faceted <- isTRUE(get_input("facet_by_gene"))
       # share of the panel height a label needs: without this room the labels are cut off in small panels
       label_height <- label_share(axis_text_size, plot_height, faceted = faceted,
                                   panel_rows = if (faceted) ggplot2::wrap_dims(n_distinct(df$Gene))[1] else 1,
                                   legend_on_top = legendPosition %in% c("top", "bottom"))
       brackets <- NULL
+      # upper end of everything drawn for a value: the bar (on a linear axis it starts at zero, so a negative bar
+      # ends at zero), the error bar if it is shown and the replicate points
+      tops <- df
+      tops$value <- val_vec
+      tops$top <- pmax(val_vec, if (isTRUE(get_input("ShowErrorBar"))) df$err_high else NA,
+                       if (PlotType == "Bar Chart" && !log_axis) 0 else NA, na.rm = TRUE)
+      tops$top[is.na(val_vec)] <- NA
+      if (!is.null(points) && nrow(points) > 0) {
+        highest <- tapply(points$value, paste(points$Sample, points$Gene), max, na.rm = TRUE)
+        tops$top <- pmax(tops$top, highest[paste(tops$Sample, tops$Gene)], na.rm = TRUE)
+      }
       if (identical(get_input("signif_style"), "brackets")) {
-        # upper end of everything drawn for a bar: the bar, its error bar and its replicate points
-        tops <- df
-        tops$value <- val_vec
-        tops$top <- pmax(val_vec, if (isTRUE(get_input("ShowErrorBar"))) df$err_high else NA, na.rm = TRUE)
-        if (!is.null(points) && nrow(points) > 0) {
-          highest <- tapply(points$value, paste(points$Sample, points$Gene), max, na.rm = TRUE)
-          tops$top <- pmax(tops$top, highest[paste(tops$Sample, tops$Gene)], na.rm = TRUE)
-        }
-        brackets <- significance_brackets(tops, stats_df, faceted = faceted, log_axis = log_axis, label_height = label_height)
+        brackets <- significance_brackets(tops, stats_df, faceted = faceted, log_axis = log_axis, label_height = label_height,
+                                          axis_low = baseline)
       }
       if (!is.null(brackets)) {
         brackets$segments$Gene <- as_gene(brackets$segments$Gene)
@@ -974,13 +1015,15 @@ server <- function(input, output, session) {
 
       # stars above the bar of the sample that was compared (with its control or its partner)
       stars <- stats::aggregate(signif ~ genes + group1, data = stats_df, FUN = paste, collapse = " ")
-      df_merged <- merge(df, stars, by.x = c("Gene", "Sample"), by.y = c("genes", "group1"), all.x = TRUE)
+      with_top <- df
+      with_top$label_y <- as.numeric(tops$top)
+      df_merged <- merge(with_top, stars, by.x = c("Gene", "Sample"), by.y = c("genes", "group1"), all.x = TRUE)
       df_merged$signif[is.na(df_merged$signif)] <- "" # e.g. the calibrator/control has no test result
       df_merged$Gene <- as_gene(df_merged$Gene)
 
       if (!identical(get_input("signif_style"), "brackets")) {
-        # without SD (n < 2) the label sits directly above the value
-        df_merged$label_y <- dplyr::coalesce(df_merged$err_high, as.numeric(df_merged[[PlotDataCol]]))
+        # the label sits above what is drawn for its bar (label_y): not at the end of an error bar that is switched
+        # off, and not inside a bar that points downwards
         p <- p + geom_text(
           data = df_merged,
           aes(x = Sample, y = label_y, label = signif, group = Gene),
@@ -999,7 +1042,7 @@ server <- function(input, output, session) {
           lows <- tapply(shown, panel_of(df$Gene[!is.na(val_vec) & (!log_axis | val_vec > 0)]), min)
           tops <- tapply(labelled$label_y, panel_of(labelled$Gene), max)
           room <- data.frame(Gene = labelled$Gene[match(names(tops), panel_of(labelled$Gene))], Sample = labelled$Sample[1])
-          room$y <- mapply(function(top, low) headroom(top, if (log_axis) low else min(low, 0), label_height, log_axis),
+          room$y <- mapply(function(top, low) headroom(top, if (log_axis) min(low, baseline) else min(low, 0), label_height, log_axis),
                            tops, lows[names(tops)])
           p <- p + geom_blank(data = room, aes(x = Sample, y = y), inherit.aes = FALSE)
         }
@@ -1030,8 +1073,8 @@ server <- function(input, output, session) {
       p <- p + facet_wrap(~Gene, scales = "free_y")
     }
     
-    if (scalePick != "normal") {
-      p <- p + log_y_scale(scalePick)
+    if (log_axis) {
+      p <- p + log_y_scale(scalePick, baseline)
     }
     
     # 11. Result: the ggplot object for the export, otherwise the same object interactive as SVG (ggiraph)
@@ -1046,15 +1089,19 @@ server <- function(input, output, session) {
   ##   result, element: reactive with the result tables and the table to plot
   ##   sfx:             suffix of the plot inputs of that tab
   ##   limma:           reactive with the statistics (only evaluated when significance labels are shown)
-  prepared_plot <- function(result, element, kind, sfx, limma) {
+  prepared_plot <- function(result, element, kind, sfx, limma, refs) {
     reactive({
       info <- result()
-      req(info, info[[element]])
+      need_result(info, refs())
+      req(info[[element]])
       setting <- function(id) input[[paste0(id, sfx)]]
       data_pick <- or_default(setting("PlotData"), if (kind == "absolute") "RQ" else "Fold Change")
+      # on a logarithmic axis value - error can be zero or negative and cannot be drawn: the error bars are then
+      # always those of the dCq or ddCq value (as with "Asymmetric Error"), which are symmetric on that axis
+      log_axis <- or_default(setting("scale"), "normal") != "normal"
       d <- plot_data(
         info[[element]], kind, samples = setting("SamplePicker"), genes = setting("GenePicker"), data_pick = data_pick,
-        error_type = or_default(setting("error_type"), "sd"), asymmetric = isTRUE(setting("asym_error"))
+        error_type = or_default(setting("error_type"), "sd"), asymmetric = isTRUE(setting("asym_error")) || log_axis
       )
       validate(need(nrow(d$plot_df) > 0, "No data selected: choose at least one sample and one gene."))
       d$stats <- if (isTRUE(setting("show_significance"))) safely(limma()) else NULL
@@ -1067,10 +1114,10 @@ server <- function(input, output, session) {
       d
     })
   }
-  prepared_dCq_data      <- prepared_plot(resultDdct, "absolute", "absolute", "", calLimma)
-  prepared_ddCq_data     <- prepared_plot(resultDdct, "relative", "relative", "DDCt", calLimma)
-  prepared_MultiAbs_data <- prepared_plot(resultDdctMulti, "multiAbsolute", "absolute", "Multi", calLimmaMulti)
-  prepared_MultiRel_data <- prepared_plot(resultDdctMulti, "multiRelative", "relative", "DDCtMulti", calLimmaMulti)
+  prepared_dCq_data      <- prepared_plot(resultDdct, "absolute", "absolute", "", calLimma, function() input$Refs)
+  prepared_ddCq_data     <- prepared_plot(resultDdct, "relative", "relative", "DDCt", calLimma, function() input$Refs)
+  prepared_MultiAbs_data <- prepared_plot(resultDdctMulti, "multiAbsolute", "absolute", "Multi", calLimmaMulti, function() input$RefsM)
+  prepared_MultiRel_data <- prepared_plot(resultDdctMulti, "multiRelative", "relative", "DDCtMulti", calLimmaMulti, function() input$RefsM)
 
   # input_type selects the plot inputs of the tab (see get_input() in render_qPCR_plot)
   result_plot <- function(prepared, input_type) {
@@ -1091,11 +1138,9 @@ server <- function(input, output, session) {
   
   output$ddctRelative <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- resultDdct()
-    if (is.null(info)) {
-      return(NULL)
-    }
+    need_result(info, input$Refs)
     info$relative %>%
-      mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+      display_numbers() %>%
       rename(ddCq = ddCt, ddCq.sd = ddCt.sd, ddCq.sem = ddCt.sem)
   })
   
@@ -1145,9 +1190,9 @@ server <- function(input, output, session) {
   ## Raw Data Table Cq distribution Original Data Multiple Plates
 
   output$MultiplotCtDistrib <- renderGirafe({
-    info <- multiData()
+    info <- readMPData()
     req(info)
-    cq_density_plot(info$data)
+    cq_density_plot(info$MPV)
   })
   
   
@@ -1185,7 +1230,14 @@ server <- function(input, output, session) {
   
   ## Extracted IPCs Multiple Plates
   
+  # the views of the inter-plate calibration say why they are empty
+  need_calibration <- function() {
+    validate(need(isTRUE(input$Id027), "Inter-plate calibration is switched off. Switch on 'Use Calibration' in the sidebar to see this view."))
+    validate(need(nzchar(or_default(input$IPC, "")), "Choose the inter-plate calibrator under 'Select IPC Sample' in the sidebar."))
+  }
+
   output$extractedIPCsTable <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
+    need_calibration()
     if (input$Id027 == TRUE) {
       info <- extractIPCs()
       data <- info$extrIPCs %>% select(PlateNumber, Well, Sample, Gene, Ct, rp.num) %>%
@@ -1199,9 +1251,10 @@ server <- function(input, output, session) {
   ## Calibration Factors Table
   
   output$tableCalibrationFactors <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, {
+    need_calibration()
     if (input$Id027 == TRUE) {
       info <- extractIPCs()
-      data <- info$CalibrationFactors %>% mutate(across(where(is.numeric), ~ round(.x, 4)))
+      data <- calibration_factor_table(info$CalibrationFactors) %>% mutate(across(where(is.numeric), ~ round(.x, 4)))
       if (is.null(info)) NULL else data
     } else {}
   })
@@ -1209,6 +1262,7 @@ server <- function(input, output, session) {
   ## Inter-Plate Ct values, calibrated with calibration factor
   
   output$interPlateCalibration <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
+    need_calibration()
     if (input$Id027 == TRUE) {
       info <- interPlateCalibration()
       data <- info %>%
@@ -1226,7 +1280,8 @@ server <- function(input, output, session) {
   
   #IPC Comparison Plot
   output$plotIPCcomparison <- renderGirafe({
-    req(input$SamplePickerIPCcomparison)
+    need_calibration()
+    validate(need(length(input$SamplePickerIPCcomparison) > 0, "Choose one or more samples under 'Samples to Plot' in the sidebar."))
     info <- interPlateCalibration_Plot()
     req(info)
     
@@ -1252,7 +1307,7 @@ server <- function(input, output, session) {
       # single points (replicates); hovering highlights all points of the same plate
       geom_jitter_interactive(width = 0.15, size = 2, alpha = 0.8,
                   aes(tooltip = paste0("<b>", Status, "</b><br>Plate: ", PlateNumber, "<br>Well: ", Well,
-                                       "<br>Ct: ", round(Ct, 2), "<br>Gene: ", Gene),
+                                       "<br>Cq: ", round(Ct, 2), "<br>Gene: ", Gene),
                       data_id = paste("Plate", PlateNumber))) +
       
       # scales = "free_y" gives every gene its own y axis
@@ -1260,7 +1315,7 @@ server <- function(input, output, session) {
       theme_minimal() +
       scale_color_brewer(palette = "Set1") + # distinct colours for the plates
       labs(title = "Effect of Inter-Plate Calibration",
-           x = "", y = "Ct Value", color = "Plate") +
+           x = "", y = "Cq", color = "Plate") +
       theme(strip.background = element_rect(fill = "#f8f9fa"),
             legend.position = "bottom")
     
@@ -1276,11 +1331,9 @@ server <- function(input, output, session) {
   
   output$ddctAbsoluteMulti <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- resultDdctMulti()
-    if (is.null(info)) {
-      return(NULL)
-    }
+    need_result(info, input$RefsM)
     info$multiAbsolute %>%
-      mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+      display_numbers() %>%
       rename(dCq = dCt, dCq.sd = dCt.sd, dCq.sem = dCt.sem, RQ = expr, RQ.sd = expr.sd, RQ.sem = expr.sem)
   })
   
@@ -1290,11 +1343,9 @@ server <- function(input, output, session) {
   
   output$ddctRelativeMulti <- renderDT(server = FALSE, extensions = c("Buttons"), options = table_options(), rownames = FALSE, filter = "top", {
     info <- resultDdctMulti()
-    if (is.null(info)) {
-      return(NULL)
-    }
+    need_result(info, input$RefsM)
     info$multiRelative %>%
-      mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+      display_numbers() %>%
       rename(ddCq = ddCt, ddCq.sd = ddCt.sd, ddCq.sem = ddCt.sem)
   })
   
@@ -1304,20 +1355,22 @@ server <- function(input, output, session) {
   
   
   
-  ## MIQE check: Sample/Gene combinations with fewer than 2 valid technical replicates
+  ## MIQE check: groups of technical replicates with fewer than 2 valid wells (per plate for several plates)
   lowReplicatesSP <- reactive({
     info <- setData()
     req(info)
-    low_replicates(info$data)
+    low_replicates(info$overview)
   })
   lowReplicatesMP <- reactive({
     info <- multiData()
     req(info)
-    low_replicates(info$data)
+    low_replicates(info$overview)
   })
   # separate table ids, so single and multi plate do not overwrite each other's table
-  output$countTable <- renderDT(lowReplicatesSP())
-  output$countTableMulti <- renderDT(lowReplicatesMP())
+  miqe_table <- function(low) renderDT(low() %>% rename(any_of(c(Plate = "PlateNumber", "Wells measured" = "Wells", "Wells valid" = "Valid"))),
+                                       rownames = FALSE, options = list(dom = "tp", pageLength = 10))
+  output$countTable <- miqe_table(lowReplicatesSP)
+  output$countTableMulti <- miqe_table(lowReplicatesMP)
   output$SinglePlateMIQEcheck <- renderUI(miqe_ui(lowReplicatesSP(), "countTable"))
   output$MultiplePlateMIQEcheck <- renderUI(miqe_ui(lowReplicatesMP(), "countTableMulti"))
 
@@ -1435,14 +1488,16 @@ server <- function(input, output, session) {
   
   
   ### Paired comparisons for the statistics (see comparison_controller() in server_components.R)
-  listOfCompsMultiple <- comparison_controller(
+  paired_single <- comparison_controller(
     input, output, session, add_id = "add_btn", rm_id = "rm_btn", prefix = "CompsMultiple",
     ui_id = "comparisonBoxes_ui", samples = function() safely(setData())$CompSamples
   )
-  listOfCompsMultipleM <- comparison_controller(
+  paired_multi <- comparison_controller(
     input, output, session, add_id = "add_btnM", rm_id = "rm_btnM", prefix = "CompsMultipleM",
     ui_id = "comparisonBoxesM_ui", samples = function() safely(multiData2())$CompSamples
   )
+  listOfCompsMultiple <- paired_single$comparisons
+  listOfCompsMultipleM <- paired_multi$comparisons
 
   
   # --- 5. NAVIGATION & UI-HELPER ---
@@ -1486,7 +1541,7 @@ server <- function(input, output, session) {
       reasons <- table(bad$Reason)
       div(class = "small mb-3 px-3 py-2 rounded", style = "background: #fff6ee; border-left: 4px solid #f47c3c; color: #5c4634;", icon("filter"), " ",
           tags$b(paste0(nrow(bad), " well(s) are not part of this analysis")),
-          paste0(" (", paste0(reasons, " x ", tolower(names(reasons)), collapse = ", "), "). "),
+          paste0(" (", paste0(reasons, " x ", reason_words(names(reasons)), collapse = ", "), "). "),
           actionLink(paste0(id, "_review"), "Review in Filtering & Quality"))
     })
     observeEvent(input[[paste0(id, "_review")]], nav_select(tabs_id, "Filtering & Quality"))
@@ -1575,12 +1630,41 @@ server <- function(input, output, session) {
     res
   }
 
-  validationResults <- eventReactive(input$run_val_btn, {
+  # A ranking belongs to the data it was calculated from: after new files, another filter, other groups or
+  # another calibration it is dropped, so that "Apply Top Genes as Refs" cannot apply the genes of an older
+  # analysis.
+  #   run_id: id of the button "Run Validation";  calculate: function returning the ranking
+  #   data:   function returning the data the ranking is calculated from
+  # Returns a reactive with the ranking; it stops without a message before the first run and with a hint
+  # after the data changed.
+  stability_result <- function(run_id, calculate, data) {
+    state <- reactiveVal(NULL)
+    used <- NULL
+    available <- function() tryCatch(data(), error = function(e) NULL)   # NULL also while a choice is missing
+    observeEvent(input[[run_id]], {
+      used <<- available()
+      state(tryCatch(list(value = calculate()), error = function(e) list(error = e)))
+    })
+    observe({
+      current <- available()
+      ranked <- isolate(state())
+      if (!is.null(ranked) && !isTRUE(ranked$outdated) && !identical(current, used)) state(list(outdated = TRUE))
+    })
+    reactive({
+      ranked <- state()
+      req(ranked)
+      validate(need(!isTRUE(ranked$outdated), "The data changed since the ranking was calculated (files, filter, groups or calibration): click Run Validation again."))
+      if (!is.null(ranked$error)) stop(ranked$error)
+      ranked$value
+    })
+  }
+
+  validationResults <- stability_result("run_val_btn", function() {
     req(input$ref_candidates)
     run_stability(setData()$data, input$ref_candidates, input$ref_method, "Calculating Stability...")
-  })
+  }, data = function() setData()$data)
 
-  validationResultsMulti <- eventReactive(input$run_val_btn_multi, {
+  validationResultsMulti <- stability_result("run_val_btn_multi", function() {
     req(multiData2())
     candidates <- input$ref_candidates_multi
     req(candidates)
@@ -1595,7 +1679,11 @@ server <- function(input, output, session) {
       group_by(Gene) %>%
       summarise(n_plates = n_distinct(PlateNumber))
     incomplete_genes <- gene_presence %>% filter(n_plates < num_plates) %>% pull(Gene)
-    if (length(incomplete_genes) > 0) {
+    if (length(incomplete_genes) > 0 && length(incomplete_genes) == nrow(gene_presence)) {
+      # a layout with other genes on every plate: no candidate can be on all plates, nothing to choose instead
+      notify(paste("No candidate gene was measured on all plates (column Coverage): differences between the plates",
+                   "are part of the stability values unless the plates are calibrated."), type = "warning", duration = 12, id = "finder_coverage")
+    } else if (length(incomplete_genes) > 0) {
       showModal(modalDialog(
         title = "Warning: Incomplete Gene Data",
         tags$p("The following genes are not present on all plates:"),
@@ -1610,7 +1698,7 @@ server <- function(input, output, session) {
       mutate(Coverage = paste0(round((n_plates / num_plates) * 100), "%")) %>%
       select(Gene, Coverage)
     res %>% left_join(coverage, by = "Gene")
-  })
+  }, data = function() multiData2()$SamplesCalibrated)
 
   # column with the stability value: M (geNorm), Stability (NormFinder) or SD (BestKeeper)
   stability_column <- function(res) intersect(c("M", "Stability", "SD"), names(res))[1]
@@ -1654,7 +1742,7 @@ server <- function(input, output, session) {
                           error = function(e) inherits(e, "shiny.silent.error") && !nzchar(conditionMessage(e)))
       if (!waiting) return(NULL)
       div(class = "text-muted text-center py-4", bsicons::bs_icon("list-check"), tags$b(" No ranking yet. "),
-          "Select the candidate genes in the sidebar (at least three) and click ", tags$i("Run Validation"), ".")
+          "Select the candidate genes in the sidebar (three or more for a meaningful ranking) and click ", tags$i("Run Validation"), ".")
     })
   }
   output$ref_hint_table <- finder_hint(validationResults)
@@ -1666,8 +1754,8 @@ server <- function(input, output, session) {
   
   #Reference Gene Finder Apply Button Single Plate
   observeEvent(input$apply_best_ref, {
-    res <- safely(validationResults())
-    req(res)
+    res <- tryCatch(validationResults(), error = function(e) NULL)   # NULL: nothing run yet, or the data changed since
+    if (is.null(res)) return(notify("There is no ranking for the data on screen: click Run Validation first.", type = "warning", id = "finder_apply"))
     
     # the two most stable genes
     best_genes <- res$Gene[1:2]
@@ -1680,8 +1768,8 @@ server <- function(input, output, session) {
   
   #Reference Gene Finder Apply Button Multi Plate
   observeEvent(input$apply_best_ref_multi, {
-    res <- safely(validationResultsMulti())
-    req(res)
+    res <- tryCatch(validationResultsMulti(), error = function(e) NULL)
+    if (is.null(res)) return(notify("There is no ranking for the data on screen: click Run Validation first.", type = "warning", id = "finder_apply"))
     
     # the two most stable genes
     best_genes <- res$Gene[1:2]
@@ -1712,20 +1800,21 @@ server <- function(input, output, session) {
   #Info box for IPC
   output$ipc_info_text <- renderUI({
     tagList(
-      tags$h6("The Ct-Shift Principle"),
-      tags$p("Since Ct values are logarithmic (log2), technical differences between plates manifest as a ", 
+      tags$h6("The Cq-Shift Principle"),
+      tags$p("Since Cq values are logarithmic (log2), technical differences between plates manifest as a ", 
              tags$b("constant numerical offset"), " rather than a ratio."),
       
       tags$div(
         style = "background-color: #e9f7ef; border-left: 4px solid #2ecc71; padding: 10px; margin-bottom: 10px;",
         tags$p(style = "margin-bottom: 5px;", tags$b("Calculation:")),
-        tags$code("Ct(corrected) = Ct(raw) - (Plate_IPC_Mean - Global_IPC_Mean)")
+        tags$code("Cq(corrected) = Cq(raw) - (IPC mean Cq of the plate - IPC mean Cq of all plates)")
       ),
-      
-      tags$p("By subtracting the plate-specific deviation (Mean), we align the baseline of all plates without distorting the biological fold-change between samples."),
+
+      tags$p("By subtracting the plate-specific deviation (column Calibration Factor), we align the baseline of all plates without distorting the biological fold-change between samples."),
+      tags$p("If the calibrator was measured with several genes, the deviation of a plate is estimated gene by gene: every gene is compared with the same gene on the other plates, so plates that carry different genes are not shifted by the expression level of these genes."),
       
       tags$h6("Calibration Check Plot"),
-      tags$p("The plot shows the distribution of Ct values for selected samples across all plates. In an ideal calibration, the 'Calibrated' points should cluster much tighter than the 'Raw' points.")
+      tags$p("The plot shows the distribution of Cq values for selected samples across all plates. In an ideal calibration, the 'Calibrated' points should cluster much tighter than the 'Raw' points.")
     )
   })
   
@@ -1753,19 +1842,29 @@ server <- function(input, output, session) {
   }
   # wells with a Cq value that the filter removed ("No Cq value" is not a removal)
   removed_count <- function(removed) if (is.null(removed)) 0 else sum(removed$Reason != "No Cq value")
-  # groups of replicates that need a look, for the report
-  flagged_groups <- function(overview) {
-    flagged <- overview[overview$Status != "OK", , drop = FALSE]
-    flagged$Status <- as.character(flagged$Status)
-    flagged %>% rename(any_of(c(Plate = "PlateNumber", "Mean Cq" = "Mean")))
-  }
+  # groups of replicates that need a look, for the report (columns as in the table of the Replicate Overview)
+  flagged_groups <- function(overview) overview_table(overview[overview$Status != "OK", , drop = FALSE])
   describe_statistics <- function(comp_type, single, paired, adjust, test = "limma", matched = FALSE) {
-    comparison <- if (identical(comp_type, "Single Comparison")) paste("all samples against", single) else paste("paired:", text_or_none(paired))
+    comparison <- if (identical(comp_type, "Single Comparison")) paste("all samples against", single) else paste("paired:", describe_pairs(paired))
     paste0(test_label(test, matched), "; ", comparison, "; p-value adjustment: ", or_default(adjust, "BH"))
   }
-  # tables as shown in the app
+  # result tables with the column names of the app
   dcq_table <- function(x) x %>% rename(dCq = dCt, dCq.sd = dCt.sd, dCq.sem = dCt.sem, RQ = expr, RQ.sd = expr.sd, RQ.sem = expr.sem)
   ddcq_table <- function(x) x %>% rename(ddCq = ddCt, ddCq.sd = ddCt.sd, ddCq.sem = ddCt.sem)
+  # what a result plot shows (sfx = id suffix of its settings; q = "dCq" or "ddCq")
+  describe_plot <- function(sfx, q) {
+    setting <- function(id) input[[paste0(id, sfx)]]
+    shown <- or_default(setting("PlotData"), if (q == "dCq") "RQ" else "Fold Change")
+    shown <- if (identical(shown, "ddCt")) "ddCq" else shown
+    if (!isTRUE(setting("ShowErrorBar"))) return(paste0(shown, "; no error bars"))
+    error <- if (identical(setting("error_type"), "sem")) "SEM" else "SD"
+    ratio <- shown %in% c("RQ", "Fold Change")
+    log_axis <- ratio && !identical(or_default(setting("scale"), "normal"), "normal")
+    paste0(shown, "; error bars: ", error,
+           if (ratio && (isTRUE(setting("asym_error")) || log_axis)) paste0(" of the ", q, " value, carried over to the ratio (asymmetric)")
+           else if (ratio) " of the ratio (symmetric)" else "",
+           if (log_axis) paste0("; ", setting("scale"), " axis") else "")
+  }
   describe_basis <- function(basis) {
     if (identical(basis, "biological")) {
       "biological replicates: dCq of every biological replicate (target minus the reference of the same sample); SD, SEM and statistics describe the variation between them"
@@ -1781,10 +1880,12 @@ server <- function(input, output, session) {
   }
 
   # content: function returning the arguments of report_page() (title, parameters, tables, plots, app_version)
+  #          and csv, the tables that the ZIP download writes with all digits
+  report_html <- function(info) do.call(report_page, info[names(info) != "csv"])
   report_handler <- function(name, content) {
     downloadHandler(
       filename = function() paste0("qRAT_report_", name, "_", Sys.Date(), ".html"),
-      content = function(file) htmltools::save_html(do.call(report_page, content()), file)
+      content = function(file) htmltools::save_html(report_html(content()), file)
     )
   }
 
@@ -1807,10 +1908,18 @@ server <- function(input, output, session) {
         "Primer efficiencies" = describe_efficiencies(efficiencies()),
         "Reference gene(s)" = input$Refs,
         "Calibrator (control)" = input$Mock,
-        "Statistics" = describe_statistics(input$compType, input$Comps, listOfCompsMultiple(), input$adjustMethod, input$statTest, input$matchedSamples)
+        "Statistics" = describe_statistics(input$compType, input$Comps, paired_single$pairs(), input$adjustMethod, input$statTest, input$matchedSamples),
+        "Plot Relative dCq" = describe_plot("", "dCq"),
+        "Plot Relative ddCq" = describe_plot("DDCt", "ddCq")
+      ),
+      # csv: the tables of the ZIP download that keep all digits; the report shows the numbers as the app does
+      csv = c(
+        list("dCq and relative quantity" = dcq_table(res$absolute), "ddCq and fold change" = ddcq_table(res$relative)),
+        if (!is.null(stats)) stats::setNames(list(limma_values(stats)), paste0("Statistics (", attr(stats, "test") %||% "limma", ")")),
+        if (!is.null(global$table)) stats::setNames(list(global_values(global$table, global$statistic)), paste0("Global test over all samples (", global$method, ")"))
       ),
       tables = c(
-        list("dCq and relative quantity" = dcq_table(res$absolute), "ddCq and fold change" = ddcq_table(res$relative)),
+        list("dCq and relative quantity" = dcq_table(display_numbers(res$absolute)), "ddCq and fold change" = ddcq_table(display_numbers(res$relative))),
         if (!is.null(stats)) stats::setNames(list(limma_display(stats)), paste0("Statistics (", attr(stats, "test") %||% "limma", ")")),
         if (!is.null(global$table)) stats::setNames(list(global_display(global$table, global$statistic)), paste0("Global test over all samples (", global$method, ")")),
         list("Wells not used" = info$badReplicates %>% select(Well, Sample, Gene, Cq, Reason),
@@ -1843,13 +1952,21 @@ server <- function(input, output, session) {
         "Primer efficiencies" = describe_efficiencies(efficienciesMulti()),
         "Reference gene(s)" = input$RefsM,
         "Calibrator (control)" = input$MockM,
-        "Statistics" = describe_statistics(input$compTypeM, input$CompsM, listOfCompsMultipleM(), input$adjustMethodMulti, input$statTestMulti, input$matchedSamplesMulti)
+        "Statistics" = describe_statistics(input$compTypeM, input$CompsM, paired_multi$pairs(), input$adjustMethodMulti, input$statTestMulti, input$matchedSamplesMulti),
+        "Plot Relative dCq" = describe_plot("Multi", "dCq"),
+        "Plot Relative ddCq" = describe_plot("DDCtMulti", "ddCq")
+      ),
+      csv = c(
+        list("dCq and relative quantity" = dcq_table(res$multiAbsolute), "ddCq and fold change" = ddcq_table(res$multiRelative)),
+        if (!is.null(stats)) stats::setNames(list(limma_values(stats)), paste0("Statistics (", attr(stats, "test") %||% "limma", ")")),
+        if (!is.null(global$table)) stats::setNames(list(global_values(global$table, global$statistic)), paste0("Global test over all samples (", global$method, ")")),
+        if (!is.null(factors)) list("Inter-plate calibration factors" = calibration_factor_table(factors))
       ),
       tables = c(
-        list("dCq and relative quantity" = dcq_table(res$multiAbsolute), "ddCq and fold change" = ddcq_table(res$multiRelative)),
+        list("dCq and relative quantity" = dcq_table(display_numbers(res$multiAbsolute)), "ddCq and fold change" = ddcq_table(display_numbers(res$multiRelative))),
         if (!is.null(stats)) stats::setNames(list(limma_display(stats)), paste0("Statistics (", attr(stats, "test") %||% "limma", ")")),
         if (!is.null(global$table)) stats::setNames(list(global_display(global$table, global$statistic)), paste0("Global test over all samples (", global$method, ")")),
-        if (!is.null(factors)) list("Inter-plate calibration factors" = factors %>% rename(Plate = PlateNumber, Offset = Mean)),
+        if (!is.null(factors)) list("Inter-plate calibration factors" = calibration_factor_table(factors)),
         list("Wells not used" = info$badReplicates %>% select(PlateNumber, Well, Sample, Gene, Cq, Reason) %>% rename(Plate = PlateNumber),
              "Replicate groups that need a look" = flagged_groups(info$overview))
       ),
@@ -1862,7 +1979,7 @@ server <- function(input, output, session) {
   # Settings file (JSON): the inputs of the workflow plus manual exclusions, groups and efficiencies.
   #   w:     entry of workflow_ids (ui.R);  sfx: id suffix of save_settings / load_settings / load_settings_start
   #   files: reactive with the files being analysed
-  #   state: reactiveVals excluded, grouping, efficiencies
+  #   state: reactiveVals excluded, grouping, efficiencies; paired = comparison_controller() of the workflow
   # Returns the function that writes the settings file.
   settings_controller <- function(w, sfx, files, state) {
     kinds <- settings_inputs(w)
@@ -1877,7 +1994,8 @@ server <- function(input, output, session) {
         app = "qRAT", format = 2, workflow = workflow, saved = format(Sys.time(), "%Y-%m-%d %H:%M"),
         files = as.list(files()$name), inputs = values,
         excluded_rows = as.list(as.integer(state$excluded())),
-        grouping = state$grouping(), efficiencies = as.list(state$efficiencies())
+        grouping = state$grouping(), efficiencies = as.list(state$efficiencies()),
+        paired_comparisons = lapply(state$paired$pairs(), as.list)
       ), file, auto_unbox = TRUE, pretty = TRUE, null = "null")
     }
     output[[paste0("save_settings", sfx)]] <- downloadHandler(
@@ -1912,6 +2030,8 @@ server <- function(input, output, session) {
       groups <- lapply(saved$grouping, function(g) list(name = g$name, samples = as.character(unlist(g$samples))))
       state$grouping(if (length(groups) > 0) groups else NULL)
       state$efficiencies(unlist(saved$efficiencies) %||% numeric(0))
+      # the boxes of "Multiple paired Comparisons" (settings files saved before 0.8.1 do not contain them)
+      if (!is.null(saved$paired_comparisons)) state$paired$restore(saved$paired_comparisons)
 
       # 2. inputs: set and remembered, so that choices sent again (e.g. sample names after grouping) keep the saved selection
       values <- saved$inputs[intersect(names(saved$inputs), names(kinds))]
@@ -1936,14 +2056,15 @@ server <- function(input, output, session) {
     # new data: the selections of a loaded settings file are dropped
     observeEvent(files(), {
       for (id in names(kinds)) restored_values[[id]] <<- NULL
+      state$paired$clear()
     }, priority = 10)
 
     write_settings
   }
   write_settings_single <- settings_controller(workflow_ids$single, "", single_file,
-                      list(excluded = excluded_rows, grouping = confirmedGrouping, efficiencies = efficiencies))
+                      list(excluded = excluded_rows, grouping = confirmedGrouping, efficiencies = efficiencies, paired = paired_single))
   write_settings_multi <- settings_controller(workflow_ids$multi, "Multi", multi_files,
-                      list(excluded = excluded_rows_MP, grouping = confirmedGroupingMulti, efficiencies = efficienciesMulti))
+                      list(excluded = excluded_rows_MP, grouping = confirmedGroupingMulti, efficiencies = efficienciesMulti, paired = paired_multi))
 
 
   # --- Export of the result plots ---
@@ -1957,9 +2078,13 @@ server <- function(input, output, session) {
            width = export_number(paste0("plot_w_", type_suffix), 7), height = height,
            dpi = 100 * export_number(paste0("plot_res_", type_suffix), 3))
   }
+  # file names of the downloads: qRAT_plot_<dCq|ddCq>[_multi_plate]_<date>
+  plot_file_name <- function(type_suffix) {
+    paste0("qRAT_plot_", c(dCq = "dCq", ddCq = "ddCq", Multi = "dCq_multi_plate", DDCtMulti = "ddCq_multi_plate")[[type_suffix]])
+  }
   create_qPCR_downloadHandler <- function(data_reactive, type_suffix) {
     downloadHandler(
-      filename = function() paste0("qPCR_", type_suffix, "_Plot_", Sys.Date(), ".", or_default(input[[paste0("plot_format_", type_suffix)]], "png")),
+      filename = function() paste0(plot_file_name(type_suffix), "_", Sys.Date(), ".", or_default(input[[paste0("plot_format_", type_suffix)]], "png")),
       content = function(file) {
         req(data_reactive())
         save_result_plot(file, data_reactive(), type_suffix, or_default(input[[paste0("plot_format_", type_suffix)]], "png"))
@@ -1969,7 +2094,7 @@ server <- function(input, output, session) {
   # the values behind a plot (see plot_values() in analysis.R)
   plot_data_handler <- function(data_reactive, type_suffix) {
     downloadHandler(
-      filename = function() paste0("qPCR_", type_suffix, "_Plot_Data_", Sys.Date(), ".csv"),
+      filename = function() paste0(plot_file_name(type_suffix), "_data_", Sys.Date(), ".csv"),
       content = function(file) {
         req(data_reactive())
         utils::write.csv(plot_values(data_reactive()), file, row.names = FALSE)
@@ -2002,9 +2127,9 @@ server <- function(input, output, session) {
   results_bundle <- function(dir, content, settings, plots, extra) {
     file_name <- function(title) gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(title)))
     info <- content()
-    htmltools::save_html(do.call(report_page, info), file.path(dir, "report.html"))
+    htmltools::save_html(report_html(info), file.path(dir, "report.html"))
     settings(file.path(dir, "settings.json"))
-    tables <- c(info$tables, extra())
+    tables <- c(utils::modifyList(info$tables, info$csv %||% list()), extra())
     for (title in names(tables)) utils::write.csv(tables[[title]], file.path(dir, paste0("table_", file_name(title), ".csv")), row.names = FALSE)
     for (name in names(plots)) {
       d <- safely(plots[[name]]$data())
@@ -2026,8 +2151,10 @@ server <- function(input, output, session) {
       }
     )
   }
+  # value of every replicate behind the result tables (biological replicate if samples are grouped)
   replicate_table <- function(res) {
-    rbind(data.frame(Scale = "dCq", res$units_abs, stringsAsFactors = FALSE), data.frame(Scale = "ddCq", res$units_rel, stringsAsFactors = FALSE))
+    rbind(data.frame(Scale = "dCq", res$units_abs, stringsAsFactors = FALSE), data.frame(Scale = "ddCq", res$units_rel, stringsAsFactors = FALSE)) %>%
+      rename(Replicate = unit, Value = q)
   }
   output$download_all <- bundle_handler(
     "single_plate", report_single, write_settings_single,
@@ -2037,7 +2164,14 @@ server <- function(input, output, session) {
   output$download_allMulti <- bundle_handler(
     "multi_plate", report_multi, write_settings_multi,
     list(dcq = list(data = prepared_MultiAbs_data, suffix = "Multi"), ddcq = list(data = prepared_MultiRel_data, suffix = "DDCtMulti")),
-    function() list("Raw data" = readMPData()$data %>% rename(Plate = PlateNumber, Replicate = rp.num, Cq = Ct), "Replicate values" = replicate_table(resultDdctMulti()))
+    function() c(
+      list("Raw data" = readMPData()$data %>% rename(Plate = PlateNumber, Replicate = rp.num, Cq = Ct), "Replicate values" = replicate_table(resultDdctMulti())),
+      # the table "Full Calibrated Data Table" of the tab Inter-Plate Calibration
+      if (isTRUE(input$Id027) && !is.null(calibrated <- safely(interPlateCalibration()))) {
+        list("Calibrated data" = calibrated %>% select(PlateNumber, Well, Sample, Gene, Ct, rp.num) %>%
+               rename(Plate = PlateNumber, Cq = Ct, Replicate = rp.num))
+      }
+    )
   )
   
   

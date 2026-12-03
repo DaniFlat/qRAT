@@ -53,32 +53,65 @@ plot_data <- function(table, kind = c("absolute", "relative"), samples, genes, d
 }
 
 
+## number as shown in tables and tooltips: `digits` decimals, below 1 `digits` significant digits
+## (a relative quantity of 0.00096 is then not shown as 0)
+display_number <- function(x, digits = 3) {
+  x <- as.numeric(x)
+  ifelse(!is.na(x) & abs(x) < 1, signif(x, digits), round(x, digits))
+}
+
+## result table as shown in the app: two decimals; RQ and fold change with their errors keep three significant
+## digits below 1, the SD and SEM of dCq and ddCq two significant digits below 0.1 (an SEM of 0.004 is not 0)
+display_numbers <- function(df, ratios = c("expr", "expr.sd", "expr.sem", "FC", "FC.sd", "FC.sem"),
+                            errors = c("dCt.sd", "dCt.sem", "ddCt.sd", "ddCt.sem")) {
+  df %>%
+    mutate(across(where(is.numeric) & !any_of(c(ratios, errors)), ~ round(.x, 2))) %>%
+    mutate(across(any_of(ratios), ~ ifelse(!is.na(.x) & abs(.x) < 1, signif(.x, 3), round(.x, 2)))) %>%
+    mutate(across(any_of(errors), ~ ifelse(!is.na(.x) & abs(.x) < 0.1, signif(.x, 2), round(.x, 2))))
+}
+
+
 ## p-value adjustment: choice in the UI ("BH", "Holm", "Bonferroni") -> method name of limma, default BH
 limma_adjust_method <- function(choice) {
   if (identical(choice, "Holm")) "holm" else if (identical(choice, "Bonferroni")) "bonferroni" else "BH"
 }
 
 
+## significance column of the statistics tables: the symbols of the plots; a row without a p-value (the gene has
+## no valid value in one of the samples) says so instead of staying empty
+signif_column <- function(p.value, adj.p.value) {
+  ifelse(is.na(p.value), "not tested", signif_symbol(adj.p.value))
+}
+
 ## statistics table as shown in the app (same significance symbols as in the plots)
 ## the column with the test statistic is named after the test: t (limma, t-tests), W or V (Wilcoxon tests)
 limma_display <- function(dt) {
+  limma_values(dt) %>%
+    mutate(across(c("p.value", "adj.p.value"), label_pvalue(accuracy = 0.0001))) %>%
+    mutate(across(where(is.numeric), ~ display_number(.x, 4)))
+}
+
+## the same table with the numbers as calculated (csv files of the ZIP download)
+limma_values <- function(dt) {
   out <- dt %>%
     mutate(Comparison = paste(group1, "vs", group2)) %>%
     select(Comparison, genes, FC, t.test, p.value, adj.p.value) %>%
     rename(Gene = genes, `Fold Change` = FC) %>%
-    mutate(significance = signif_symbol(adj.p.value)) %>%
-    mutate(across(c("p.value", "adj.p.value"), label_pvalue(accuracy = 0.0001))) %>%
-    mutate(across(where(is.numeric), ~ round(.x, 4)))
+    mutate(significance = signif_column(p.value, adj.p.value))
   names(out)[names(out) == "t.test"] <- attr(dt, "statistic") %||% "t"
   out
 }
 
 ## global test as shown in the app; statistic = "F" or "H" (see global_test() in quantification.R)
 global_display <- function(tab, statistic = "F") {
-  out <- tab %>%
-    mutate(significance = signif_symbol(adj.p.value)) %>%
+  global_values(tab, statistic) %>%
     mutate(across(c("p.value", "adj.p.value"), label_pvalue(accuracy = 0.0001))) %>%
     mutate(across(where(is.numeric), ~ round(.x, 3)))
+}
+
+## the same table with the numbers as calculated (csv files of the ZIP download)
+global_values <- function(tab, statistic = "F") {
+  out <- tab %>% mutate(significance = signif_column(p.value, adj.p.value))
   names(out)[names(out) == "Statistic"] <- statistic
   out
 }
@@ -108,9 +141,16 @@ suggest_reference_genes <- function(genes) {
 }
 
 
-## Sample/Gene combinations with fewer than 2 valid technical replicates (MIQE check)
-low_replicates <- function(data) {
-  data %>% filter(!is.na(Ct)) %>% count(Sample, Gene) %>% filter(n < 2)
+## MIQE check: the groups of technical replicates with fewer than 2 valid wells
+##   overview: result of replicate_overview() (one row per sample and gene, per plate for several plates)
+## Groups that the filter left without a value belong to them: a count of the wells that are still valid
+## would not find them.
+low_replicates <- function(overview) {
+  low <- as.data.frame(overview)[overview$Valid < 2, , drop = FALSE]
+  low$Status <- as.character(low$Status)
+  low[c("Mean", "SD")] <- NULL
+  rownames(low) <- NULL
+  low
 }
 
 
@@ -225,6 +265,15 @@ ipc_offsets <- function(ipc) {
   estimated <- data.frame(PlateNumber = shared_plates, Mean = unname(offsets))
   estimated <- estimated[!is.na(estimated$Mean), ]      # plates not connected to the others via a common gene
   inner_join(plate_means, estimated, by = "PlateNumber")[, c("PlateNumber", "Plate_IPC_Mean", "Mean", "Genes")]
+}
+
+## filter reasons within a sentence: lower case, but "Cq" stays "Cq"
+reason_words <- function(x) gsub("\\bcq\\b", "Cq", tolower(x), perl = TRUE)
+
+## calibration factors as shown in the app and in the report (the same column names in both)
+calibration_factor_table <- function(offsets) {
+  as.data.frame(offsets) %>%
+    rename(Plate = PlateNumber, `IPC Mean Cq` = Plate_IPC_Mean, `Calibration Factor` = Mean)
 }
 
 ## values behind a result plot as table: one row per bar with the value, the error and the ends of the error bar

@@ -514,8 +514,8 @@ test_that("quality_card(): one card, the overview plot first, the tables one cli
               filter_plot = "fp", boxplot = "bp", miqe = "mq")
   html <- htmltools::renderTags(quality_card(ids))$html
   at <- function(text) regexpr(text, html, fixed = TRUE)[1]
-  tabs <- c(at('data-value="Replicate Overview"'), at('data-value="Wells Not Used"'), at('data-value="Outlier Analysis"'),
-            at('data-value="Cq Distribution"'), at('data-value="MIQE Compliance"'))
+  tabs <- c(at('data-value="Replicate Overview"'), at('data-value="Wells Not Used"'), at('data-value="Wells per Sample"'),
+            at('data-value="Variation within Samples"'), at('data-value="MIQE Compliance"'))
   expect_true(all(tabs > 0))
   expect_false(is.unsorted(tabs, strictly = TRUE))
   expect_match(html, 'id="uc"', fixed = TRUE)                           # number of rows in the tab of the list

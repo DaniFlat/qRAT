@@ -152,7 +152,10 @@ test_that("multi plate workflow in the browser", {
                 "Relative ddCq", "Statistics")) {
     app$set_inputs(tabsMulti = tab)
     app$wait_for_idle()
-    expect_length(output_errors(app), 0)
+    # the calibration is off by default: its views say so instead of staying empty (a hint, not an error)
+    hints <- grepl("Inter-plate calibration is switched off", output_errors(app), fixed = TRUE)
+    if (tab == "Inter-Plate Calibration") expect_true(any(hints))
+    expect_length(output_errors(app)[!hints], 0)
   }
 
   v <- app$get_values(input = c("PlateSelect", "MockM", "CompsM", "IPC", "RefsM", "colorpickerMulti"))$input

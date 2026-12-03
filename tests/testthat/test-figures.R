@@ -182,8 +182,8 @@ test_that("dCq and ddCq are always drawn on a linear axis", {
       d <- prepared()
       render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = type, export_mode = TRUE)
     }
-    expect_equal(y_transform(plot_of(prepared_ddCq_data, "ddCq")), "log-2")        # fold change
-    expect_equal(y_transform(plot_of(prepared_dCq_data, "dCq")), "log-10")         # relative quantity
+    expect_match(y_transform(plot_of(prepared_ddCq_data, "ddCq")), "^log2")        # fold change
+    expect_match(y_transform(plot_of(prepared_dCq_data, "dCq")), "^log10")         # relative quantity
     session$setInputs(PlotDataDDCt = "ddCt")
     p <- plot_of(prepared_ddCq_data, "ddCq")
     expect_equal(y_transform(p), "identity")
@@ -194,6 +194,62 @@ test_that("dCq and ddCq are always drawn on a linear axis", {
       session$setInputs(PlotData = pick)
       expect_equal(y_transform(plot_of(prepared_dCq_data, "dCq")), "identity")
     }
+  }))
+})
+
+test_that("on a logarithmic axis the bars start below all values and every error bar is drawn", {
+  # log_baseline(): a tenth of the shown range below the lowest value, at least a tenth of one step of the axis
+  expect_equal(log_baseline(c(0.25, 1, 64), "log2"), 0.25 / 2^0.8)
+  expect_equal(log_baseline(c(1, 1.2), "log2"), 2^-0.1)
+  expect_equal(log_baseline(c(0.01, 10, NA, -3, 0), "log10"), 0.01 / 10^0.3)
+  expect_equal(log_baseline(numeric(0)), 1)
+
+  layer_of <- function(p, geom) ggplot2::ggplot_build(p)$data[[which(vapply(p$layers, function(l) inherits(l$geom, geom), logical(1)))[1]]]
+  quietly(testServer(server, {
+    setup_single(session)
+    genes <- unique(as.character(resultDdct()$relative$Gene))
+    session$setInputs(SamplePickerDDCt = c("C", "T"), GenePickerDDCt = genes, ShowErrorBarDDCt = TRUE, error_typeDDCt = "sd",
+                      scaleDDCt = "log2")
+    rel <- resultDdct()$relative
+    d <- prepared_ddCq_data()
+    # the error bars are those of the ddCq value, with or without the option "Asymmetric Error"
+    expect_equal(d$plot_df$err_low, 2^-(rel$ddCt + rel$ddCt.sd))
+    expect_equal(d$plot_df$err_high, 2^-(rel$ddCt - rel$ddCt.sd))
+    expect_equal(plot_values(d)$error_bar_low, d$plot_df$err_low)
+
+    # a spread of two cycles: fold change - SD is negative, which a logarithmic axis cannot show
+    wide <- rel
+    wide$ddCt.sd[wide$Sample == "T"] <- 2
+    wide$FC.sd <- wide$FC * log(2) * wide$ddCt.sd
+    expect_true(all((wide$FC - wide$FC.sd)[wide$Sample == "T"] < 0))
+    w <- plot_data(wide, "relative", c("C", "T"), genes, "Fold Change", asymmetric = TRUE)
+    for (axis in c("log2", "log10")) {
+      session$setInputs(scaleDDCt = axis)
+      p <- render_qPCR_plot(w$plot_df, NULL, w$col_val, w$err_col, w$ylab, input_type = "ddCq", export_mode = TRUE)
+      bars <- layer_of(p, "GeomBar")
+      errors <- layer_of(p, "GeomErrorbar")
+      expect_equal(nrow(errors), nrow(w$plot_df), info = axis)
+      expect_true(all(is.finite(errors$ymin) & is.finite(errors$ymax)), info = axis)
+      # the bars rise from the lower end of the axis; bars and error bars lie above it
+      expect_true(all(bars$ymin == 0 & bars$ymax > 0), info = axis)
+      expect_true(all(errors$ymin > 0), info = axis)
+      expect_equal(ggplot2::ggplot_build(p)$layout$panel_params[[1]]$y.range[1], 0, info = axis)
+      # every error bar is symmetric around the end of its bar on this axis
+      expect_equal(errors$ymax - bars$ymax, bars$ymax - errors$ymin, info = axis)
+    }
+
+    # dot plot: no bars, the axis has room at both ends
+    session$setInputs(PlotTypeDDCt = "Dot Plot")
+    p <- render_qPCR_plot(w$plot_df, NULL, w$col_val, w$err_col, w$ylab, input_type = "ddCq", export_mode = TRUE)
+    built <- ggplot2::ggplot_build(p)
+    expect_lt(built$layout$panel_params[[1]]$y.range[1], min(layer_of(p, "GeomErrorbar")$ymin))
+
+    # linear axis: value +/- error, unless "Asymmetric Error" is switched on
+    session$setInputs(PlotTypeDDCt = "Bar Chart", scaleDDCt = "normal")
+    d <- prepared_ddCq_data()
+    expect_equal(d$plot_df$err_low, rel$FC - rel$FC.sd)
+    session$setInputs(asym_errorDDCt = TRUE)
+    expect_equal(prepared_ddCq_data()$plot_df$err_low, 2^-(rel$ddCt + rel$ddCt.sd))
   }))
 })
 
@@ -260,4 +316,79 @@ test_that("the ZIP file contains report, settings, tables, plots and their data"
     files <- zip::zip_list(output$download_allMulti)$filename
     expect_true(all(c("report.html", "settings.json", "table_raw_data.csv", "plot_dcq.pdf", "plot_ddcq.png", "plot_ddcq_data.csv") %in% files))
   }))
+})
+
+test_that("quality plots: the replicate points sit on the box of their gene, also where a sample lacks a gene", {
+  sample <- factor(c("A", "A", "A", "A", "B", "B"))
+  gene <- factor(c("g1", "g1", "g2", "g3", "g1", "g3"))
+  # sample A has three genes (slots of 0.3), sample B two (slots of 0.45)
+  expect_equal(dodged_positions(sample, gene, dodge = 0.9, spread = 0), c(0.7, 0.7, 1, 1.3, 1.775, 2.225))
+  spread <- dodged_positions(sample, gene, dodge = 0.9, spread = 0.5)
+  expect_equal(mean(spread[1:2]), 0.7)                 # the values of one gene lie around the centre of its slot
+  expect_lt(diff(spread[1:2]), 0.3)
+
+  # the same positions as the boxes drawn by ggplot2
+  d <- data.frame(Sample = factor(rep(c("A", "A", "A", "B", "B"), each = 3)), Gene = factor(rep(c("g1", "g2", "g3", "g1", "g3"), each = 3)),
+                  Ct = 20 + seq_len(15) / 10)
+  d$point_x <- dodged_positions(d$Sample, d$Gene, dodge = 0.8)
+  boxes <- ggplot2::ggplot_build(ggplot2::ggplot(d, ggplot2::aes(Sample, Ct, fill = Gene)) +
+                                   ggplot2::geom_boxplot(position = ggplot2::position_dodge(0.8)))$data[[1]]
+  centres <- tapply(d$point_x, paste(d$Sample, d$Gene), mean)
+  expect_equal(sort(as.numeric(centres)), sort(as.numeric(boxes$x)))
+  expect_match(replicate_boxplot(transform(d, Well = "A1"))$x$html, "<svg")
+})
+
+test_that("quality plots: wells without a Cq value are not counted as removed by the filter", {
+  bad <- data.frame(Sample = c("A", "A", "B"), Reason = c("No Cq value", "Cq outside 5-30", "No Cq value"))
+  data <- data.frame(Sample = c("A", "A", "A", "B"), Ct = c(20, 21, NA, NA))
+  html <- replicate_status_plot(bad, data)$x$html
+  expect_match(html, "used: 2", fixed = TRUE)
+  expect_match(html, "removed by the filter: 1", fixed = TRUE)
+  expect_match(html, "no Cq value: 1", fixed = TRUE)
+  expect_false(grepl("removed by the filter: 2", html, fixed = TRUE))
+
+  # grouped samples: the used wells are counted under the name of the biological sample, like the wells not used
+  grouped <- data.frame(Sample = "GRP1", BioSample = c("A", "A", "B"), Ct = c(20, 21, 22))
+  html <- replicate_status_plot(bad, grouped)$x$html
+  expect_false(grepl("GRP1", html, fixed = TRUE))
+  expect_match(html, "used: 2", fixed = TRUE)
+})
+
+test_that("significance stars sit above what is drawn for the bar", {
+  quietly(testServer(server, {
+    setup_single(session)
+    session$setInputs(SamplePickerDDCt = c("C", "T"), GenePickerDDCt = unique(as.character(resultDdct()$relative$Gene)),
+                      show_significanceDDCt = TRUE, signif_styleDDCt = "stars", PlotDataDDCt = "ddCt", ShowErrorBarDDCt = FALSE)
+    stars_and_bars <- function() {
+      d <- prepared_ddCq_data()
+      p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "ddCq", export_mode = TRUE)
+      built <- ggplot2::ggplot_build(p)
+      geoms <- vapply(p$layers, function(l) class(l$geom)[1], character(1))
+      labels <- built$data[[which(geoms == "GeomText")[1]]]
+      labels <- labels[nzchar(labels$label), ]
+      bars <- built$data[[1]]
+      errors <- if ("GeomErrorbar" %in% geoms) built$data[[which(geoms == "GeomErrorbar")[1]]]
+      at <- match(round(labels$x, 5), round(bars$x, 5))
+      list(y = labels$y, bar_top = pmax(bars$ymin, bars$ymax)[at], value = d$plot_df$ddCt,
+           error_top = if (!is.null(errors)) errors$ymax[match(round(labels$x, 5), round(errors$x, 5))])
+    }
+    off <- stars_and_bars()
+    expect_gt(length(off$y), 0)
+    expect_true(any(off$value < 0))                        # bars that point downwards end at zero
+    expect_equal(off$y, off$bar_top)                       # error bars are off: not at the end of the hidden error bar
+    session$setInputs(ShowErrorBarDDCt = TRUE)
+    on <- stars_and_bars()
+    expect_equal(on$y, pmax(on$bar_top, on$error_top))     # never inside the bar
+  }))
+})
+
+test_that("Cq distribution: one smoothing width for all samples, so that a calibrator does not flatten the other curves", {
+  cq <- c(19.47, 19.48, 19.48, 18.2, 22.5, 27.9, 24.1, 29.3, 21.0)
+  bw <- density_bandwidth(cq)
+  expect_equal(bw, stats::bw.nrd0(cq))
+  expect_gt(bw, 10 * stats::bw.nrd0(cq[1:3]))           # width of the calibrator alone: the former peak
+  expect_equal(density_bandwidth(c(20, 20, 20)), 1)     # no spread, no value: a fixed width
+  expect_equal(density_bandwidth(c(20, NA)), 1)
+  d <- data.frame(Sample = rep(c("IPC", "A", "B"), each = 3), Ct = cq)
+  expect_match(cq_density_plot(d)$x$html, "<svg")
 })

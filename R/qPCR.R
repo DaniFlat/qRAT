@@ -55,9 +55,9 @@ read.qPCRtable <- function(fname, na.value = 40, renumber_replicates = FALSE, ..
   ## plate design: the same number of replicates and the same genes for every sample
   uneven <- function(x) { tbs <- table(x); length(tbs) > 0 && min(tbs) != max(tbs) }
   design_issues <- c(
-    if (uneven(dt.raw$rp.num)) "Number of replicates should be identical accross all samples!",
-    if (uneven(dt.raw$lb.Sample)) "All samples should have identical list of genes",
-    if (uneven(dt.raw$Gene)) "Each gene should be tested in all samples"
+    if (uneven(dt.raw$rp.num)) "The number of replicates is not the same for all samples.",
+    if (uneven(dt.raw$lb.Sample)) "Not all samples have the same list of genes.",
+    if (uneven(dt.raw$Gene)) "Not every gene was measured in all samples."
   )
 
   ## Cq values: decimal comma, "Undetermined"/"No Ct", upper limit
@@ -153,8 +153,9 @@ signif_symbol <- function(p) {
 ##   1. "No Cq value"                   the file has no value for the well
 ##   2. "Excluded manually"             the well was excluded by hand
 ##   3. "Cq outside a-b"                rule "Cq range" (cq_range = c(a, b); NULL = rule off)
-##   4. "Replicate variability"         rule "Replicate SD" (max_sd; NULL = rule off), filter_replicates_sd()
-##   5. "Fewer than n valid replicates" rule "Minimum valid replicates" (min_valid): a group of replicates with
+##   4. "Cq above 40"                   a value above not_detected counts as not detected, also without rule 3
+##   5. "Replicate variability"         rule "Replicate SD" (max_sd; NULL = rule off), filter_replicates_sd()
+##   6. "Fewer than n valid replicates" rule "Minimum valid replicates" (min_valid): a group of replicates with
 ##                                      fewer valid wells gets no value; n is at most the number of wells measured
 ##   d:        one row per well with the columns in `by` and Ct
 ##   by:       columns that define a group of technical replicates
@@ -162,7 +163,7 @@ signif_symbol <- function(p) {
 ## Returns d as data.frame with Ct = NA for the wells that are not used and three more columns: Cq (value in the
 ## file), Reason, and sd_above_limit (TRUE for the wells of a group whose replicates differ by more than max_sd)
 filter_wells <- function(d, by = c("Sample", "Gene"), cq_range = NULL, max_sd = NULL,
-                         excluded = rep(FALSE, nrow(d)), min_valid = 1) {
+                         excluded = rep(FALSE, nrow(d)), min_valid = 1, not_detected = 40) {
   d <- as.data.frame(d, stringsAsFactors = FALSE)
   cq <- as.numeric(d$Ct)
   reason <- rep(NA_character_, nrow(d))
@@ -171,6 +172,7 @@ filter_wells <- function(d, by = c("Sample", "Gene"), cq_range = NULL, max_sd = 
   if (!is.null(cq_range)) {
     reason[is.na(reason) & (cq < cq_range[1] | cq > cq_range[2])] <- paste0("Cq outside ", cq_range[1], "-", cq_range[2])
   }
+  reason[is.na(reason) & cq > not_detected] <- paste("Cq above", not_detected)
   ct <- ifelse(is.na(reason), cq, NA_real_)
   above <- rep(FALSE, nrow(d))
   min_valid <- max(1, as.integer(min_valid), na.rm = TRUE)
@@ -204,7 +206,7 @@ filter_wells <- function(d, by = c("Sample", "Gene"), cq_range = NULL, max_sd = 
 ##   "OK"              at least two valid replicates within the SD limit (or the only well of the design)
 ##   "SD above limit"  the valid replicates differ by more than the limit and were kept
 ##   "Single value"    one valid replicate left of several wells
-##   "Not detected"    no well of the group has a Cq value
+##   "Not detected"    no well of the group has a Cq value (none in the file, or above the limit of detection)
 ##   "No value"        all wells were removed by the filter
 replicate_status_levels <- c("OK", "SD above limit", "Single value", "Not detected", "No value")
 replicate_overview <- function(checked, by = c("Sample", "Gene")) {
@@ -224,7 +226,7 @@ replicate_overview <- function(checked, by = c("Sample", "Gene")) {
   out$Mean <- per_group(function(r) if (any(!is.na(checked$Ct[r]))) mean(checked$Ct[r], na.rm = TRUE) else NA_real_, numeric(1))
   out$SD <- per_group(function(r) { v <- checked$Ct[r][!is.na(checked$Ct[r])]; if (length(v) >= 2) stats::sd(v) else NA_real_ }, numeric(1))
   above <- per_group(function(r) any(checked$sd_above_limit[r]), logical(1))
-  no_cq <- per_group(function(r) all(is.na(checked$Cq[r])), logical(1))
+  no_cq <- per_group(function(r) all(is.na(checked$Cq[r]) | grepl("^Cq above", checked$Reason[r])), logical(1))
   status <- ifelse(out$Valid == 0, ifelse(no_cq, "Not detected", "No value"),
                    ifelse(above, "SD above limit", ifelse(out$Valid == 1 & out$Wells > 1, "Single value", "OK")))
   out$Status <- factor(status, levels = replicate_status_levels)

@@ -1,7 +1,7 @@
 Package: qRAT
 Type: Package
 Title: qPCR Relative Expression Analysis Tool
-Version: 0.8.0
+Version: 0.8.1
 Author: Daniel Flatschacher [aut, cre]
 Maintainer: Daniel Flatschacher <daniel.flatschacher@uibk.ac.at>
 Description: An R-based standalone application to automate the processing of 

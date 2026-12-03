@@ -6,11 +6,15 @@
 # Report: one self-contained HTML file with the parameters, result tables and plots of an analysis
 ####
 
-## data.frame as plain HTML table (numbers rounded to `digits`)
+## data.frame as plain HTML table (numbers as in display_number(): `digits` decimals, below 1 significant digits;
+## the result tables arrive rounded as in the app, see display_numbers()); a missing value is an empty cell
 report_table <- function(df, digits = 3) {
-  df <- as.data.frame(df)
+  df <- as.data.frame(df, check.names = FALSE)
   if (nrow(df) == 0) return(tags$p(class = "muted", "No rows."))
-  df[] <- lapply(df, function(x) if (is.numeric(x)) format(round(x, digits), nsmall = 0, trim = TRUE) else as.character(x))
+  df[] <- lapply(df, function(x) {
+    shown <- if (is.numeric(x)) vapply(display_number(x, digits), format, "", scientific = FALSE, trim = TRUE) else as.character(x)
+    ifelse(is.na(x), "", shown)
+  })
   tags$table(
     tags$thead(tags$tr(lapply(names(df), tags$th))),
     tags$tbody(lapply(seq_len(nrow(df)), function(i) tags$tr(lapply(df[i, , drop = TRUE], tags$td))))
@@ -36,7 +40,7 @@ report_versions <- function() {
 ## build the report page
 ##   title:      heading, e.g. "Single Plate Analysis"
 ##   parameters: named character vector/list (label -> value); NULL or empty values are shown as "-"
-##   tables:     named list of data.frames
+##   tables:     named list of data.frames, with the numbers as they are shown
 ##   plots:      named list of ggplot objects (NULL entries are skipped)
 ##   app_version: version of qRAT
 ## Returns an htmltools tag (complete html document) for htmltools::save_html()
@@ -84,8 +88,9 @@ report_page <- function(title, parameters, tables = list(), plots = list(), app_
       tags$h2("Software"),
       report_table(report_versions()),
       tags$p(class = "muted",
-             "Relative quantification with the ddCt package, statistics with limma (moderated t-test on the dCq values), ",
-             "reference gene ranking with geNorm (ctrlGene) or BestKeeper. Please cite: Flatschacher D, Speckbacher V, ",
+             "Relative quantification with the ddCt package, statistics on the dCq values with the test named in the ",
+             "parameters (limma, moderated t-test, unless another test was chosen), reference gene ranking with geNorm ",
+             "(ctrlGene), BestKeeper or NormFinder. Please cite: Flatschacher D, Speckbacher V, ",
              "Zeilinger S. qRAT: an R-based stand-alone application for relative expression analysis of RT-qPCR data. ",
              "BMC Bioinformatics 23, 286 (2022).")
     )

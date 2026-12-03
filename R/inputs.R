@@ -30,6 +30,18 @@ default_control <- function(samples) {
   if (length(candidates) > 0) candidates[1] else samples[1]
 }
 
+## TRUE if the comparison reference of the statistics is to be set to a newly chosen calibrator: as long as both
+## were the same sample, so that the significance labels in the ddCq plot refer to the calibrator of that plot
+##   mock, comps: calibrator just chosen and current comparison reference
+##   last:        calibrator before the change
+##   saved_mock, saved_comps: pair of values from a settings file (kept as loaded, also if they differ)
+follows_calibrator <- function(mock, comps, last = NULL, saved_mock = NULL, saved_comps = NULL) {
+  comps <- or_default(comps, "")
+  if (!nzchar(or_default(mock, "")) || identical(comps, mock)) return(FALSE)
+  loading <- identical(saved_mock, mock) && identical(saved_comps, comps)
+  (identical(comps, last) || !nzchar(comps)) && !loading
+}
+
 # File types qRAT reads (lower case, without dot); see upload.R
 supported_extensions <- c("csv", "txt", "tsv", "xlsx", "xls", "rdml", "rdm", "xml")
 rdml_extensions <- c("rdml", "rdm", "xml")

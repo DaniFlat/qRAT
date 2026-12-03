@@ -94,6 +94,14 @@ plate_view_plot <- function(pv, row_id, selected = character(0)) {
                                          css = "stroke:#000000;stroke-width:3px;opacity:0.55;"))
 }
 
+## smoothing width of the Cq distribution, the same for every sample: with a width per sample, a sample whose
+## values are almost identical (an inter-plate calibrator) gets a peak that flattens all other curves
+density_bandwidth <- function(cq) {
+  cq <- cq[is.finite(cq)]
+  bw <- if (length(unique(cq)) >= 2) stats::bw.nrd0(cq) else NA_real_
+  if (is.finite(bw) && bw > 0) bw else 1
+}
+
 ## Cq distribution per sample; hovering highlights the curve of a sample
 cq_density_plot <- function(df) {
   df <- as.data.frame(df) %>% filter(!is.na(Ct))
@@ -101,7 +109,7 @@ cq_density_plot <- function(df) {
   # Set1 has only 9 colours; with more samples they are interpolated
   cols <- if (n <= 9) RColorBrewer::brewer.pal(max(3, n), "Set1")[seq_len(n)] else colorRampPalette(RColorBrewer::brewer.pal(9, "Set1"))(n)
   p <- ggplot(df, aes(x = Ct, colour = Sample)) +
-    geom_density_interactive(aes(tooltip = Sample, data_id = Sample), linewidth = 0.8) +
+    geom_density_interactive(aes(tooltip = Sample, data_id = Sample), linewidth = 0.8, bw = density_bandwidth(df$Ct)) +
     geom_rug() +
     scale_colour_manual(values = cols) +
     labs(title = "Cq Distribution", x = "Cq", y = "Density", colour = "Samples") +
@@ -109,20 +117,45 @@ cq_density_plot <- function(df) {
   qrat_girafe(p, width_svg = 6, height_svg = 4.5)
 }
 
-## number of wells per sample that are used in the analysis and that were removed by the filter
+## number of wells per sample that are used in the analysis, that were removed by the filter and that have no Cq value
+## (the three numbers of the key figures above the plot)
 replicate_status_plot <- function(bad, data) {
-  filtered <- bad %>% count(Sample)
-  unfiltered <- data %>% filter(!is.na(Ct)) %>% count(Sample)
-  together <- bind_rows(filtered, unfiltered, .id = "status") %>%
-    mutate(status = factor(ifelse(status == 1, "removed", "used"), levels = c("used", "removed")))
+  not_used <- as.data.frame(bad) %>%
+    mutate(status = ifelse(Reason == "No Cq value", "no Cq value", "removed by the filter")) %>%
+    count(Sample, status)
+  # with grouped samples the wells are counted per biological sample (original name), like the wells not used
+  data <- as.data.frame(data)
+  if ("BioSample" %in% names(data)) data$Sample <- data$BioSample
+  used <- data %>% filter(!is.na(Ct)) %>% count(Sample) %>% mutate(status = "used")
+  colours <- c("used" = "#A6CEE3", "removed by the filter" = "#1F78B4", "no Cq value" = "grey80")
+  together <- bind_rows(used, not_used) %>% mutate(status = factor(status, levels = names(colours)))
   p <- ggplot(together, aes(x = Sample, y = n, fill = status,
                             tooltip = paste0("<b>", Sample, "</b><br>", status, ": ", n), data_id = paste(Sample, status))) +
     geom_col_interactive(position = position_stack(reverse = TRUE), color = "black", linewidth = 0.5) +
-    scale_fill_brewer(palette = "Paired", name = NULL) +
+    scale_fill_manual(values = colours, name = NULL) +
     scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
-    labs(title = "Wells per Sample: Used and Removed", x = NULL, y = "Number of wells") +
+    labs(title = "Wells per Sample: Used and Not Used", x = NULL, y = "Number of wells") +
     qc_theme()
   qrat_girafe(p, width_svg = 6, height_svg = 4.5)
+}
+
+## x positions of single values on the boxes or bars that ggplot2 dodges within a sample: the genes present in a
+## sample share the dodge width in the order of the legend, the values of one gene are spread within its slot
+##   sample, gene: factors (levels = order on the axis and in the legend)
+##   spread:       share of the slot over which the values of one gene are spread
+dodged_positions <- function(sample, gene, dodge = 0.8, spread = 0.5) {
+  x <- rep(NA_real_, length(sample))
+  for (s in unique(as.character(sample))) {
+    rows <- which(sample == s)
+    present <- sort(unique(as.integer(gene[rows])))
+    slot <- dodge / length(present)
+    for (g in present) {
+      i <- rows[as.integer(gene[rows]) == g]
+      centre <- match(s, levels(sample)) + (match(g, present) - (length(present) + 1) / 2) * slot
+      x[i] <- centre + (seq_along(i) - (length(i) + 1) / 2) / length(i) * slot * spread
+    }
+  }
+  x
 }
 
 ## Cq values per sample and gene (box and single replicates)
@@ -131,12 +164,15 @@ replicate_boxplot <- function(data) {
   plate <- if ("PlateNumber" %in% names(df)) paste0("Plate ", df$PlateNumber, ", ") else ""
   df$tooltip <- paste0("<b>", df$Sample, " / ", df$Gene, "</b><br>", plate, "Well ", df$Well, "<br>Cq: ", round(df$Ct, 2))
   df$point_id <- paste0("pt", seq_len(nrow(df)))
-  genes <- unique(as.character(df$Gene))
+  df$Sample <- factor(as.character(df$Sample))
+  df$Gene <- factor(as.character(df$Gene))
+  genes <- levels(df$Gene)
   cols <- colorRampPalette(RColorBrewer::brewer.pal(11, "Spectral"))(max(length(genes), 2))[seq_along(genes)]
+  # the points sit on the box of their gene, also in samples in which not every gene was measured
+  df$point_x <- dodged_positions(df$Sample, df$Gene, dodge = 0.8)
   p <- ggplot(df, aes(x = Sample, y = Ct, fill = Gene)) +
     geom_boxplot(position = position_dodge(0.8), outlier.shape = NA, alpha = 0.6, color = "grey25") +
-    geom_point_interactive(aes(tooltip = tooltip, data_id = point_id),
-                           position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.8, seed = 1),
+    geom_point_interactive(aes(x = point_x, tooltip = tooltip, data_id = point_id),
                            shape = 21, size = 1.8, color = "black") +
     scale_fill_manual(values = setNames(cols, genes)) +
     labs(title = "Variation within Samples", x = NULL, y = "Cq", fill = "Genes") +
@@ -225,21 +261,39 @@ theme_qrat <- function() {
           strip.background = element_rect(fill = "#F2F2F2", colour = "black", linewidth = 0.7))
 }
 
+## value at which the bars start on a logarithmic axis, which has no zero: a tenth of the shown range below the
+## lowest value (at least a tenth of one step of the axis)
+##   values: everything drawn for the bars (values, ends of the error bars, replicate points)
+log_baseline <- function(values, base_name = "log2") {
+  base <- if (base_name == "log2") 2 else 10
+  v <- values[is.finite(values) & values > 0]
+  if (length(v) == 0) return(1)
+  min(v) / base^(0.1 * max(log(max(v) / min(v), base), 1))
+}
+
 ## logarithmic y axis; "log2": ticks at the powers of two, labelled with the value itself (0.25, 0.5, 1, 2, 4),
 ## "log10": tick labels written as powers (10^-1, 10^2)
-log_y_scale <- function(base_name) {
+##   baseline: value at which bars start and the axis begins (see log_baseline()); NULL for plots without bars
+log_y_scale <- function(base_name, baseline = NULL) {
   base <- if (base_name == "log2") 2 else 10
   .x <- NULL
+  # ggplot2 draws a bar from zero of the transformed values: the transformation is zero at the baseline
+  from <- baseline %||% 1
+  trans <- scales::new_transform(
+    paste0(base_name, "-from-", format(from)),
+    transform = function(x) log(x / from, base), inverse = function(x) from * base^x, domain = c(1e-300, Inf)
+  )
+  expand <- if (is.null(baseline)) waiver() else expansion(mult = c(0, 0.05))
   if (base == 2) {
     return(scale_y_continuous(
-      trans = scales::log_trans(2), breaks = scales::breaks_log(n = 6, base = 2),
+      trans = trans, breaks = scales::breaks_log(n = 6, base = 2), expand = expand,
       labels = function(x) format(x, scientific = FALSE, drop0trailing = TRUE, trim = TRUE, digits = 3)
     ))
   }
   scale_y_continuous(
-    trans = scales::log_trans(base),
+    trans = trans, expand = expand,
     breaks = scales::trans_breaks(base_name, function(x) base^x),
-    labels = scales::trans_format(base_name, if (base == 2) scales::math_format(2^.x) else scales::math_format(10^.x))
+    labels = function(x) scales::math_format(10^.x)(round(log10(x), 6))   # rounded: 10^0 instead of 10^-9.6e-17
   )
 }
 
@@ -275,7 +329,7 @@ filter_summary <- function(overview, removed, n_controls = 0) {
     summary_tile("Wells used", sum(overview$Valid)),
     summary_tile("Wells removed by the filter", length(filtered), highlight = length(filtered) > 0),
     if (n_controls > 0) summary_tile("Wells of NTC/RT- samples", n_controls),
-    if (length(filtered) > 0) span(class = "summary-label", paste0(reasons, " x ", tolower(names(reasons)), collapse = ", "))
+    if (length(filtered) > 0) span(class = "summary-label", paste0(reasons, " x ", reason_words(names(reasons)), collapse = ", "))
   )
 }
 
@@ -289,9 +343,11 @@ filter_summary <- function(overview, removed, n_controls = 0) {
 ##   log_axis: TRUE for a logarithmic y axis (equal steps are then equal ratios)
 ##   dodge:    width of position_dodge() in the plot
 ##   label_height: share of the panel height that a label needs, see label_share()
+##   axis_low: value at which a logarithmic axis begins if that is below the values (see log_baseline())
 ## returns list(segments = data.frame(Gene, x, xend, y, yend), labels = data.frame(Gene, x, y, room, label))
 ## or NULL if there is nothing to draw; room = height the axis has to reach for the highest label of the panel
-significance_brackets <- function(df, stats, faceted = FALSE, log_axis = FALSE, dodge = 0.9, label_height = 0.05) {
+significance_brackets <- function(df, stats, faceted = FALSE, log_axis = FALSE, dodge = 0.9, label_height = 0.05,
+                                  axis_low = NULL) {
   if (is.null(stats) || nrow(stats) == 0 || !all(c("group1", "group2") %in% names(stats))) return(NULL)
   df <- as.data.frame(df)
   df$Sample <- droplevels(as.factor(df$Sample))
@@ -326,7 +382,7 @@ significance_brackets <- function(df, stats, faceted = FALSE, log_axis = FALSE, 
     st <- stats[stats$panel == panel, ]
     st <- st[order(abs(st$x2 - st$x1), pmin(st$x1, st$x2)), ]   # short brackets below long ones
     top <- max(d$top, na.rm = TRUE)
-    low <- if (log_axis) min(d$value, na.rm = TRUE) else min(d$value, 0, na.rm = TRUE)
+    low <- if (log_axis) min(d$value, axis_low, na.rm = TRUE) else min(d$value, 0, na.rm = TRUE)
     first <- length(labels) + 1
     for (k in seq_len(nrow(st))) {
       if (log_axis) {
@@ -503,8 +559,12 @@ expression_heatmap <- function(em) {
   top <- G + 0.5
   if (any(em$group != colnames(m))) {                       # columns are replicates: show their group
     strip <- data.frame(x = seq_len(n), y = top + 0.3, group = em$group[cols$order])
+    # Dark2 has 8 colours; with more groups they are interpolated (otherwise the strip loses its marks)
+    groups <- sort(unique(as.character(strip$group)))
+    dark2 <- RColorBrewer::brewer.pal(8, "Dark2")
+    group_colours <- if (length(groups) <= 8) scales::brewer_pal(palette = "Dark2")(length(groups)) else colorRampPalette(dark2)(length(groups))
     p <- p + geom_point(data = strip, aes(x = x, y = y, colour = group), shape = 15, size = 3) +
-      scale_colour_brewer(palette = "Dark2", name = "Sample")
+      scale_colour_manual(values = setNames(group_colours, groups), name = "Sample")
     top <- top + 0.6
   }
   if (!is.null(cols$tree) && max(cols$tree$height) > 0) {

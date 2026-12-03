@@ -81,6 +81,30 @@ test_that("all multi-plate outputs render and plots are ggiraph widgets with cle
     ipc <- jsonlite::fromJSON(output$plotIPCcomparison)
     expect_match(ipc$x$html, "<svg")
     expect_false(grepl("(Raw,1)", ipc$x$html, fixed = TRUE))
+    # without a selection the calibration check plot says what to do instead of staying empty
+    session$setInputs(SamplePickerIPCcomparison = character(0))
+    expect_error(output$plotIPCcomparison, "Samples to Plot")
+  }))
+})
+
+test_that("views that need a choice say what is missing instead of staying empty", {
+  quietly(testServer(server, {
+    setup_multi(session)                                   # calibration is off
+    expect_error(output$tableCalibrationFactors, "switched off")
+    expect_error(output$extractedIPCsTable, "switched off")
+    expect_error(output$plotIPCcomparison, "switched off")
+    expect_no_error(output$ddctAbsoluteMulti)
+
+    session$setInputs(Id027 = TRUE, IPC = "")              # switched on, no calibrator chosen yet
+    expect_error(output$tableCalibrationFactors, "Select IPC Sample")
+    expect_error(output$ddctAbsoluteMulti, "no calibrator is chosen")
+    expect_error(output$resultLimmaMulti, "no calibrator is chosen")
+
+    session$setInputs(Id027 = FALSE, RefsM = character(0)) # no reference gene
+    expect_error(output$ddctAbsoluteMulti, "reference gene")
+    expect_error(output$ddctRelativeMulti, "reference gene")
+    expect_error(output$ddctMultiAbsGraph, "reference gene")
+    expect_error(output$expressionHeatmapMulti, "reference gene")
   }))
 })
 

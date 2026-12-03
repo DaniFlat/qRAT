@@ -125,3 +125,57 @@ test_that("asymmetric error bars and replicate points follow the dCq values", {
   rq <- replicate_points(units, "RQ")
   expect_equal(exp(tapply(log(rq$value), rq$Sample, mean)), c(A = 2^-1, B = 2^-3), ignore_attr = TRUE)
 })
+
+test_that("small relative quantities and fold changes are not shown as 0", {
+  expect_equal(display_number(c(154.5218, 0.00095871, -0.012344, 0, NA, 1)), c(154.522, 0.000959, -0.0123, 0, NA, 1))
+  expect_equal(display_number(c(11.84236, 0.0065432), 4), c(11.8424, 0.006543))
+
+  tab <- data.frame(Sample = "s", Gene = "g", dCt = 10.0288, dCt.sd = 0.2204, expr = 0.00095871, expr.sd = 0.00014641, expr.sem = 0.0000845,
+                    FC = 154.5218, FC.sd = 0.0043219, n = 3L)
+  shown <- display_numbers(tab)
+  expect_equal(shown$dCt, 10.03)                      # Cq scale: two decimals
+  expect_equal(shown$dCt.sd, 0.22)
+  expect_equal(shown$expr, 0.000959)                  # ratios below 1: three significant digits
+  expect_equal(shown$expr.sd, 0.000146)
+  expect_equal(shown$expr.sem, 0.0000845)
+  expect_equal(shown$FC, 154.52)
+  expect_equal(shown$FC.sd, 0.00432)
+  expect_equal(shown$n, 3L)
+
+  html <- as.character(report_table(data.frame(RQ = c(0.00095871, 12.34567, NA))))
+  expect_match(html, "<td>0.000959</td>", fixed = TRUE)
+  expect_match(html, "<td>12.346</td>", fixed = TRUE)
+})
+
+test_that("a comparison that cannot be tested says so instead of leaving an empty row", {
+  expect_equal(signif_column(c(0.00001, 0.2, NA), c(0.00002, 0.3, NA)), c("****", "ns", "not tested"))
+  tab <- data.frame(group1 = "T", group2 = "C", genes = c("g1", "g2"), FC = c(2, NA), t.test = c(-3, NA),
+                    p.value = c(0.01, NA), adj.p.value = c(0.02, NA))
+  expect_equal(limma_display(tab)$significance, c("*", "not tested"))
+  global <- data.frame(Gene = c("g1", "g2"), Statistic = c(8, NA), p.value = c(0.004, NA), adj.p.value = c(0.008, NA))
+  expect_equal(global_display(global)$significance, c("**", "not tested"))
+})
+
+test_that("filter reasons within a sentence keep the spelling 'Cq'", {
+  expect_equal(reason_words(c("Cq outside 5-30", "No Cq value", "Replicate variability")),
+               c("Cq outside 5-30", "no Cq value", "replicate variability"))
+})
+
+test_that("the calibration factors have the same column names in the app and in the report", {
+  offsets <- data.frame(PlateNumber = 1:2, Plate_IPC_Mean = c(19.48, 20.06), Mean = c(-0.29, 0.29), Genes = 1L)
+  shown <- calibration_factor_table(offsets)
+  expect_equal(names(shown), c("Plate", "IPC Mean Cq", "Calibration Factor", "Genes"))
+  expect_equal(shown$`Calibration Factor`, offsets$Mean)
+})
+
+test_that("the comparison reference follows the calibrator as long as both were the same sample", {
+  expect_true(follows_calibrator("con", "BaSu", last = "BaSu"))
+  expect_true(follows_calibrator("con", "", last = NULL))
+  expect_true(follows_calibrator("con", NULL))
+  expect_false(follows_calibrator("con", "PsPut", last = "BaSu"))      # another comparison reference was chosen
+  expect_false(follows_calibrator("con", "con", last = "BaSu"))
+  expect_false(follows_calibrator("", "BaSu", last = "BaSu"))
+  # a settings file is loaded as saved, also with two different samples; later changes are followed again
+  expect_false(follows_calibrator("con", "BaSu", last = "BaSu", saved_mock = "con", saved_comps = "BaSu"))
+  expect_true(follows_calibrator("PsPut", "con", last = "con", saved_mock = "con", saved_comps = "con"))
+})

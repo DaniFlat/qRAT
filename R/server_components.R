@@ -51,32 +51,67 @@ build_paired_comparisons <- function(pairs) {
 ##   prefix:        id prefix of the pickers (prefix1, prefix2, ...)
 ##   ui_id:         id of the uiOutput that holds the pickers
 ##   samples:       function returning the sample names to choose from
-##   returns:       reactive with the comparison string for calHTqPCR() (NULL without a complete pair)
+##   returns list(comparisons = reactive with the comparison string for calHTqPCR() (NULL without a complete pair),
+##                pairs = function returning the samples chosen in every box (for the settings file and the report),
+##                restore = function(pairs) that builds the boxes of a settings file,
+##                clear = function() that forgets pairs that were restored but could not be shown)
 comparison_controller <- function(input, output, session, add_id, rm_id, prefix, ui_id, samples) {
   n_boxes <- reactiveVal(0)
+  # pairs of a loaded settings file, by box: a box shows its pair until the browser has reported that selection,
+  # from then on the box belongs to the user again
+  pending <- reactiveVal(list())
+  box_id <- function(i) paste0(prefix, i)
+  waiting <- function(i) if (i <= length(pending())) pending()[[i]]
+  chosen <- function(i) {
+    saved <- waiting(i)
+    if (length(saved) > 0 && all(saved %in% unlist(samples()))) saved else input[[box_id(i)]]
+  }
+
   observeEvent(input[[add_id]], n_boxes(n_boxes() + 1))
-  observeEvent(input[[rm_id]], if (n_boxes() > 0) n_boxes(n_boxes() - 1))
+  observeEvent(input[[rm_id]], {
+    if (n_boxes() == 0) return()
+    n_boxes(n_boxes() - 1)
+    pending(utils::head(pending(), n_boxes()))
+  })
+  observe({
+    left <- pending()
+    for (i in seq_along(left)) if (length(left[[i]]) > 0 && setequal(left[[i]], input[[box_id(i)]])) left[i] <- list(NULL)
+    if (!identical(left, pending())) pending(left)
+  })
 
   output[[ui_id]] <- renderUI({
     n <- n_boxes()
     choices <- samples()
+    saved <- pending()
     if (n == 0) return(NULL)
     # isolate(): choosing samples in a box must not rebuild the boxes
     isolate(lapply(seq_len(n), function(i) {
-      id <- paste0(prefix, i)
       virtualSelectInput(
-        inputId = id, label = paste0("Comparison ", i), choices = choices, selected = input[[id]],
+        inputId = box_id(i), label = paste0("Comparison ", i), choices = choices,
+        selected = if (i <= length(saved) && length(saved[[i]]) > 0) saved[[i]] else input[[box_id(i)]],
         multiple = TRUE, maxValues = 2, disableAllOptionsSelectedText = TRUE, showValueAsTags = TRUE,
         dropboxWrapper = "body", zIndex = 2000, popupDropboxBreakpoint = "0px"
       )
     }))
   })
 
-  reactive({
-    n <- n_boxes()
-    if (n == 0) return(NULL)
-    build_paired_comparisons(lapply(seq_len(n), function(i) input[[paste0(prefix, i)]]))
-  })
+  pairs <- function() lapply(seq_len(n_boxes()), function(i) as.character(chosen(i)))
+  list(
+    comparisons = reactive(build_paired_comparisons(pairs())),
+    pairs = pairs,
+    restore = function(saved) {
+      saved <- lapply(saved, function(p) as.character(unlist(p)))
+      pending(saved)
+      n_boxes(length(saved))
+    },
+    clear = function() pending(list())
+  )
+}
+
+## paired comparisons as text for the report: list(c("A", "B"), c("C")) -> "A vs B" (complete pairs only)
+describe_pairs <- function(pairs) {
+  pairs <- Filter(function(x) length(x) == 2, pairs)
+  if (length(pairs) == 0) "none" else paste(vapply(pairs, paste, character(1), collapse = " vs "), collapse = "; ")
 }
 
 
@@ -227,21 +262,23 @@ grouping_controller <- function(input, output, session, open_id, end, mid, sampl
 }
 
 
-## MIQE check of the technical replicates: green box if every Sample/Gene has at least 2 valid replicates,
-## otherwise a warning with the table (output id table_id) of the combinations below that
+## MIQE check of the technical replicates: green box if every sample has at least 2 valid replicates of every
+## gene, otherwise a warning with the table (output id table_id) of the groups below that
+##   low: result of low_replicates()
 miqe_ui <- function(low, table_id) {
   if (nrow(low) == 0) {
     div(class = "alert alert-success",
         div(class = "float-end", icon("check", "fa-3x")),
-        h4(class = "alert-heading", "Number of technical replicates >=2"))
+        h4(class = "alert-heading", "Number of technical replicates >=2"),
+        p(class = "mb-0", "Every sample has at least two valid technical replicates of every gene."))
   } else {
     tagList(
       div(class = "alert alert-warning",
           div(class = "float-end", icon("xmark", "fa-3x")),
-          h4(class = "alert-heading", "Replicates")),
-      div(class = "border border-warning p-2",
-          strong("Following samples are below recommended number of technical replicates:"),
-          DTOutput(table_id))
+          h4(class = "alert-heading", "Fewer than 2 valid technical replicates"),
+          p(class = "mb-0", sprintf("%d combination(s) of sample and gene have fewer than two valid technical replicates after the filter.", nrow(low)),
+            "The MIQE guidelines recommend at least two.")),
+      div(class = "border border-warning p-2", DTOutput(table_id))
     )
   }
 }
