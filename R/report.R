@@ -21,12 +21,14 @@ report_table <- function(df, digits = 3) {
   )
 }
 
-## ggplot as inline SVG
+## ggplot as inline SVG, drawn in its figure size (attribute "size" in inches, see export_plot() in server.R) and
+## shown up to twice that size, as in the app
 report_plot <- function(p, width = 8, height = 4.5) {
-  svg <- svglite::svgstring(width = width, height = height, standalone = FALSE)
+  size <- attr(p, "size") %||% c(width, height)
+  svg <- svglite::svgstring(width = size[1], height = size[2], standalone = FALSE)
   on.exit(grDevices::dev.off(), add = TRUE)
   print(p)
-  HTML(as.character(svg()))
+  tags$div(class = "figure", style = sprintf("max-width: %dpx;", round(2 * 96 * size[1])), HTML(as.character(svg())))
 }
 
 ## versions of R and of the packages that do the calculations
@@ -68,6 +70,7 @@ report_page <- function(title, parameters, tables = list(), plots = list(), app_
         table.params td:first-child { font-weight: 600; width: 34%; }
         .muted { color: #6c757d; font-size: 0.9rem; }
         svg { max-width: 100%; height: auto; }
+        .figure svg { width: 100%; }
         @media print { h2 { page-break-after: avoid; } table, svg { page-break-inside: avoid; } }
       "))
     ),
@@ -110,7 +113,7 @@ settings_inputs <- function(w) {
       stats::setNames(rep("select", 8), paste0(c("PlotData", "PlotType", "scale", "error_type", "colorpicker", "plotFont", "legendPosition", "signif_style"), p$sfx)),
       stats::setNames(rep("switch", 6), paste0(c("ShowErrorBar", "show_ref_line", "show_significance", "facet_by_gene", "asym_error", "show_points"), p$sfx)),
       stats::setNames(rep("text", 4), paste0(c("plotTitle", "xlab_custom", "ylab_custom", "legendTitle"), p$sfx)),
-      stats::setNames(rep("slider", 2), paste0(c("axis_text_size", "xTextAngle"), p$sfx)),
+      stats::setNames(rep("slider", 3), paste0(c("axis_text_size", "xTextAngle", "line_width"), p$sfx)),
       stats::setNames(rep("vselect", 2), paste0(c("SamplePicker", "GenePicker"), p$sfx)),
       stats::setNames(rep("order", 2), paste0(c("x_order", "gene_order"), p$sfx)),
       stats::setNames(rep("num", 3), paste0(c("plot_w_", "plot_h_", "plot_res_"), p$exp)),

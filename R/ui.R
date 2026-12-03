@@ -75,7 +75,9 @@ quality_card <- function(ids, all_plates = FALSE) {
 ####
 result_card <- function(title, plot_id, table_id, overview = NULL) {
   panels <- list(
-    nav_panel("Plot", qrat_plot_output(plot_id, height = "500px")),
+    # the plot is drawn in its figure size and shown up to twice as large; the height given here is the largest
+    # height on screen, and the styles (.result-plot) keep the whole plot within the window
+    nav_panel("Plot", div(class = "result-plot", qrat_plot_output(plot_id, height = "760px"))),
     nav_panel("Table", DTOutput(table_id, fill = FALSE))
   )
   if (!is.null(overview)) {
@@ -188,9 +190,10 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       # one switch per line: side by side their labels wrap in the narrow sidebar (.switch-list in the styles)
       div(
         class = "switch-list",
-        input_switch(paste0("ShowErrorBar", sfx), "Error Bars", FALSE),
+        # error bars and single values are on from the start: journals ask for both in a bar chart
+        input_switch(paste0("ShowErrorBar", sfx), "Error Bars", TRUE),
         input_switch(paste0("asym_error", sfx), with_tip("Asymmetric Error", "For relative quantity and fold change: error bars from the error of the dCq or ddCq value, carried over to the linear scale. The upper bar is then longer than the lower one. On a logarithmic axis the error bars are always drawn this way."), FALSE),
-        input_switch(paste0("show_points", sfx), with_tip("Replicates", "Shows the single replicates as points (biological replicates if samples are grouped). On a linear axis the bar is their geometric mean."), FALSE),
+        input_switch(paste0("show_points", sfx), with_tip("Replicates", "Shows the single replicates as points (biological replicates if samples are grouped). On a linear axis the bar is their geometric mean."), TRUE),
         input_switch(paste0("show_ref_line", sfx), with_tip("Ref. Line", "Dashed line at 1 for fold change and relative quantity, at 0 for dCq and ddCq. In the tab Relative ddCq this is the level of the calibrator, in the tab Relative dCq the level of the reference gene(s). The axis is extended to the line if necessary."), FALSE),
         input_switch(paste0("facet_by_gene", sfx), "Facet by Gene", FALSE),
         input_switch(paste0("show_significance", sfx), with_tip("Significance (*)", "Labels from the Statistics tab (adjusted p-value): ns > 0.05, * <= 0.05, ** <= 0.01, *** <= 0.001, **** <= 0.0001. Set the comparison there; it follows the calibrator until another comparison reference is chosen."), FALSE)
@@ -217,9 +220,10 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       ),
       layout_column_wrap(
         width = 1/2,
-        sliderInput(paste0("axis_text_size", sfx), "Font Size", min = 6, max = 20, value = 12),
-        sliderInput(paste0("xTextAngle", sfx), "X-Angle", min = 0, max = 90, value = 0)
+        sliderInput(paste0("axis_text_size", sfx), with_tip("Font Size (pt)", "Size of all text of the figure in points, at the size set under Download Plot. Journals usually ask for 5 to 7 pt."), min = 5, max = 20, value = 7),
+        sliderInput(paste0("line_width", sfx), with_tip("Line Width (pt)", "Width of axis lines, ticks, error bars and brackets in points. Journals usually ask for 0.25 to 1 pt."), min = 0.25, max = 2, value = 0.5, step = 0.25)
       ),
+      sliderInput(paste0("xTextAngle", sfx), with_tip("X-Angle", "Angle of the sample names. At 0 they are turned by 45 degrees if they do not fit side by side."), min = 0, max = 90, value = 0),
       layout_column_wrap(
         width = 1/2,
         textInput(paste0("legendTitle", sfx), "Legend Title", placeholder = "none"),
@@ -230,12 +234,13 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
     ),
     accordion_panel(
       "Download Plot", icon = bsicons::bs_icon("download"),
-      qrat_select(paste0("plot_preset_", exp), with_tip("Figure Size", "Typical widths of journal figures. Choosing one sets width and height; check the author guidelines of your journal."),
-                  choices = c("Custom" = "", stats::setNames(names(figure_sizes), names(figure_sizes)))),
+      qrat_select(paste0("plot_preset_", exp), with_tip("Figure Size", "Size of the finished figure; the plot on screen is drawn in this size, so font size and line width are those of the download. The widths fit the columns of the Nature Portfolio journals (single column 88-89 mm, double column 180-183 mm); check the author guidelines of your journal."),
+                  choices = c("Custom" = "", stats::setNames(names(figure_sizes), names(figure_sizes))),
+                  selected = "1.5 columns (120 x 85 mm)"),
       layout_column_wrap(
         width = 1/2,
-        numericInput(paste0("plot_w_", exp), "Width (in)", value = 7),
-        numericInput(paste0("plot_h_", exp), "Height (in)", value = 5)
+        numericInput(paste0("plot_w_", exp), "Width (in)", value = default_figure[1], step = 0.1),
+        numericInput(paste0("plot_h_", exp), "Height (in)", value = default_figure[2], step = 0.1)
       ),
       layout_column_wrap(
         width = 1/2,
@@ -583,7 +588,10 @@ ui <- page_navbar(
 
       /* ggiraph SVGs keep their aspect ratio: the container follows the SVG height; in full screen limit it to the viewport */
       .girafe.html-widget { height: auto !important; }
-      .bslib-card[data-full-screen='true'] .girafe svg { max-height: calc(100vh - 160px); }
+      .result-plot .girafe svg { max-height: max(380px, calc(100vh - 300px)) !important; }
+      .bslib-card[data-full-screen='true'] .girafe svg { max-height: calc(100vh - 160px) !important; }
+      /* a result plot is shown up to twice its figure size (qrat_girafe()); in full screen it takes the room */
+      .bslib-card[data-full-screen='true'] .girafe.html-widget { max-width: none !important; }
 
       /* main tab bar (Raw Data, Filtering, ...) */
       .nav-pills { margin-bottom: 1rem; row-gap: 0.25rem; }

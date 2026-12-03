@@ -42,8 +42,10 @@ qrat_plot_output <- function(outputId, ...) {
 
 ## common ggiraph settings: tooltip, hover highlight, zoom, responsive width
 ## selection by click only where it is used (Plate View), switched off elsewhere
-qrat_girafe <- function(p, width_svg, height_svg, selection = opts_selection(type = "none")) {
-  girafe(
+##   max_width: NULL or the largest width on the page in pixels (a small figure is then not blown up to the width of
+##              the card); in full screen the plot takes the room it gets (styles in ui.R)
+qrat_girafe <- function(p, width_svg, height_svg, selection = opts_selection(type = "none"), max_width = NULL) {
+  widget <- girafe(
     ggobj = p, width_svg = width_svg, height_svg = height_svg,
     options = list(
       opts_sizing(rescale = TRUE),
@@ -55,6 +57,9 @@ qrat_girafe <- function(p, width_svg, height_svg, selection = opts_selection(typ
       opts_toolbar(saveaspng = TRUE, pngname = "qRAT_plot")
     )
   )
+  if (is.null(max_width)) return(widget)
+  htmlwidgets::onRender(widget, sprintf(
+    "function(el) { el.style.maxWidth = '%dpx'; el.style.marginLeft = 'auto'; el.style.marginRight = 'auto'; }", round(max_width)))
 }
 
 
@@ -252,13 +257,79 @@ stability_plot <- function(res, title, value = "M") {
   qrat_girafe(p, width_svg = 7, height_svg = 5)
 }
 
-## theme of the result plots: white background, axis lines only, no grid (publication style)
-theme_qrat <- function() {
-  theme_bw() +
-    theme(panel.border = element_blank(), panel.grid = element_blank(),
-          axis.line = element_line(colour = "black"), axis.text = element_text(colour = "black"),
-          legend.key = element_blank(),
-          strip.background = element_rect(fill = "#F2F2F2", colour = "black", linewidth = 0.7))
+## width of a line in the units of ggplot2 (linewidth) for a width in points, the unit of the journals
+## (ggplot2 draws linewidth 1 as 72.27 / 25.4 * 0.75 = 2.13 pt)
+line_width <- function(pt) pt / (72.27 / 25.4 * 0.75)
+
+## theme of the result plots in the style of journal figures: axis lines only, no grid, no boxes; all text in one
+## size and black (journals ask for 5-7 pt), lines in one width; margins, ticks and legend keys follow the font size
+##   font_pt: size of all text in points;  family: font family;  line_pt: width of axis lines and ticks in points
+theme_qrat <- function(font_pt = 7, family = "", line_pt = 0.5) {
+  line <- line_width(line_pt)
+  pt <- function(share) grid::unit(share * font_pt, "pt")
+  theme_classic(base_size = font_pt, base_family = family, base_line_size = line, base_rect_size = line) +
+    theme(
+      text = element_text(colour = "black"),
+      axis.text = element_text(colour = "black", size = font_pt),
+      axis.title = element_text(size = font_pt),
+      axis.line = element_line(colour = "black", linewidth = line, lineend = "square"),
+      axis.ticks = element_line(colour = "black", linewidth = line),
+      axis.ticks.length = pt(0.35),
+      plot.title = element_text(size = font_pt, face = "bold", hjust = 0.5),
+      legend.title = element_text(size = font_pt), legend.text = element_text(size = font_pt),
+      legend.key = element_blank(), legend.key.size = pt(1), legend.background = element_blank(),
+      legend.key.spacing.y = pt(0.3), legend.box.spacing = pt(1), legend.margin = margin(0, 0, 0, 0),
+      strip.background = element_blank(), strip.text = element_text(size = font_pt, colour = "black"),
+      panel.border = element_blank(), panel.grid = element_blank(), panel.spacing = pt(1.2),
+      plot.margin = margin(0.6 * font_pt, 0.6 * font_pt, 0.6 * font_pt, 0.6 * font_pt)
+    )
+}
+
+## titles of the y axis with their symbols: the result plots name their values in plain text ("Fold Change
+## (2^-ddCq)"), the figure shows the formula (plotmath: also drawn by the pdf device, which has no Greek letters)
+##   label: default title from plot_data(); any other text (a title typed by the user) is returned as it is
+axis_title <- function(label) {
+  switch(as.character(label),
+    "Relative Quantity (2^-dCq)" = quote("Relative quantity (" * 2^{-Delta * "Cq"} * ")"),
+    "Fold Change (2^-ddCq)" = quote("Fold change (" * 2^{-Delta * Delta * "Cq"} * ")"),
+    "Delta Cq" = quote(Delta * "Cq"),
+    "-Delta Cq" = quote(-Delta * "Cq"),
+    "Delta Delta Cq" = quote(Delta * Delta * "Cq"),
+    label
+  )
+}
+
+## place of a gene within a sample on the x axis: every gene of the plot has its own place in every sample, also
+## where a sample lacks a gene (the bars then keep their width and their position, the place stays empty)
+##   sample, gene: position of the sample on the axis and of the gene in the legend (integers)
+##   n_genes: number of genes that share a sample (1 if every gene has its own panel);  dodge: width they share
+slot_position <- function(sample, gene, n_genes, dodge = bar_dodge) {
+  sample + (gene - (n_genes + 1) / 2) * dodge / n_genes
+}
+## share of the distance between two samples that the bars of one sample take, and the share of its place a bar fills
+bar_dodge <- 0.8
+bar_fill <- 0.9
+
+## TRUE if the sample names do not fit side by side below the x axis: estimated from the size of the figure, with
+## 0.56 of the font size as width of a character (Arial/Helvetica)
+##   samples: names on the x axis;  font_pt: font size in points;  plot_width: width of the figure in inches
+##   columns: number of panels side by side;  legend: names in a legend to the right of the panels, or NULL
+labels_overlap <- function(samples, font_pt, plot_width, columns = 1, legend = NULL) {
+  samples <- unique(as.character(samples))
+  if (length(samples) < 2) return(FALSE)
+  text <- function(x) 0.56 * font_pt * max(nchar(as.character(x)), 1)
+  beside <- 6.5 * font_pt + if (length(legend) > 0) text(legend) + 3 * font_pt else 0   # axis, margins, legend
+  panel <- (plot_width * 72 - beside) / columns - if (columns > 1) 3 * font_pt else 0
+  text(samples) + 0.4 * font_pt > panel / length(samples)
+}
+
+## x positions of the single replicates of a bar: side by side around the centre of the bar instead of on top of
+## each other, in the order of the replicates
+##   centre: centre of the bar of every point;  key: bar a point belongs to;  width: width the points may take
+spread_points <- function(centre, key, width) {
+  k <- stats::ave(seq_along(centre), key, FUN = seq_along)
+  n <- stats::ave(seq_along(centre), key, FUN = length)
+  centre + ifelse(n > 1, ((k - 1) / pmax(n - 1, 1) - 0.5) * width * pmin(1, (n - 1) / 4), 0)
 }
 
 ## value at which the bars start on a logarithmic axis, which has no zero: a tenth of the shown range below the
@@ -341,12 +412,12 @@ filter_summary <- function(overview, removed, n_controls = 0) {
 ##   stats:    statistics table (genes, group1, group2, adj.p.value), see limma_table()
 ##   faceted:  TRUE if every gene has its own panel (brackets are then stacked per gene)
 ##   log_axis: TRUE for a logarithmic y axis (equal steps are then equal ratios)
-##   dodge:    width of position_dodge() in the plot
+##   dodge:    width the bars of one sample share (see slot_position())
 ##   label_height: share of the panel height that a label needs, see label_share()
 ##   axis_low: value at which a logarithmic axis begins if that is below the values (see log_baseline())
 ## returns list(segments = data.frame(Gene, x, xend, y, yend), labels = data.frame(Gene, x, y, room, label))
 ## or NULL if there is nothing to draw; room = height the axis has to reach for the highest label of the panel
-significance_brackets <- function(df, stats, faceted = FALSE, log_axis = FALSE, dodge = 0.9, label_height = 0.05,
+significance_brackets <- function(df, stats, faceted = FALSE, log_axis = FALSE, dodge = bar_dodge, label_height = 0.05,
                                   axis_low = NULL) {
   if (is.null(stats) || nrow(stats) == 0 || !all(c("group1", "group2") %in% names(stats))) return(NULL)
   df <- as.data.frame(df)
@@ -354,18 +425,10 @@ significance_brackets <- function(df, stats, faceted = FALSE, log_axis = FALSE, 
   # genes in the order of the plot: the factor levels set by the caller, otherwise sorted as ggplot2 does
   gene_order <- levels(droplevels(as.factor(df$Gene)))
   df$Gene <- as.character(df$Gene)
-  if (log_axis) df <- df[!is.na(df$value) & df$value > 0, ]
-  # x position of every bar: the genes present in a sample share the dodge width in the order of the legend
-  df$x <- NA_real_
-  for (s in levels(df$Sample)) {
-    rows <- which(df$Sample == s)
-    if (faceted) {
-      df$x[rows] <- match(s, levels(df$Sample))
-    } else {
-      rank <- rank(match(df$Gene[rows], gene_order))
-      df$x[rows] <- match(s, levels(df$Sample)) + (rank - (length(rows) + 1) / 2) * dodge / length(rows)
-    }
-  }
+  # x position of every bar: every gene of the plot has its place in every sample, in the order of the legend
+  df$x <- slot_position(as.integer(df$Sample), if (faceted) 1 else match(df$Gene, gene_order),
+                        if (faceted) 1 else length(gene_order), dodge)
+  df <- df[!is.na(df$value) & !is.na(df$Sample) & (!log_axis | df$value > 0), ]
   stats <- stats[!is.na(stats$adj.p.value) & stats$adj.p.value <= 0.05, ]
   key <- paste(df$Sample, df$Gene)
   stats$x1 <- df$x[match(paste(stats$group1, stats$genes), key)]
@@ -431,9 +494,19 @@ headroom <- function(top, low, share = 0.05, log_axis = FALSE) {
   top + span * share / (1 - share)
 }
 
-## figure sizes of journals (width x height in mm) offered for the plot export
-figure_sizes <- list("Single column (85 x 65 mm)" = c(85, 65), "1.5 columns (120 x 85 mm)" = c(120, 85),
-                     "Double column (175 x 110 mm)" = c(175, 110))
+## figure sizes of journals (width x height in mm) offered for the plot export. The widths fit the Nature Portfolio
+## journals: single column 88 mm (Nature 89), double column 180 mm (Nature 183), in between 120-136 mm
+figure_sizes <- list("Single column (88 x 65 mm)" = c(88, 65), "1.5 columns (120 x 85 mm)" = c(120, 85),
+                     "Double column (180 x 110 mm)" = c(180, 110))
+## size of the result plots as long as nothing else is chosen (inches, as in the inputs of the export)
+default_figure <- round(figure_sizes[["1.5 columns (120 x 85 mm)"]] / 25.4, 2)
+
+## TRUE if a text has characters that the pdf device cannot write (it knows Latin-1 only, no Greek letters)
+beyond_latin1 <- function(text) {
+  text <- as.character(unlist(text))
+  text <- text[!is.na(text)]
+  any(is.na(iconv(enc2utf8(text), "UTF-8", "latin1")))
+}
 
 
 ####

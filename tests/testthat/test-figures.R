@@ -15,11 +15,11 @@ test_that("brackets connect the bars of the two samples compared, per gene, and 
   b <- significance_brackets(bars(), tests_against_control(c(0.001, 0.03, 0.00001, 0.6)))
   expect_equal(b$labels$label, c("***", "*", "****"))            # G2 in T2 (0.6) is not drawn
   expect_setequal(b$labels$Gene, c("G1", "G2"))
-  # two genes share the dodge width of 0.9: G1 at -0.225, G2 at +0.225 around the sample
+  # two genes share the width of 0.8 that the bars of a sample take: G1 at -0.2, G2 at +0.2 around the sample
   g1_t1 <- b$segments[b$segments$Gene == "G1" & b$segments$xend - b$segments$x != 0, ][1, ]
-  expect_equal(sort(c(g1_t1$x, g1_t1$xend)), c(1 - 0.225, 2 - 0.225))
+  expect_equal(sort(c(g1_t1$x, g1_t1$xend)), c(1 - 0.2, 2 - 0.2))
   g2_t1 <- b$segments[b$segments$Gene == "G2" & b$segments$xend - b$segments$x != 0, ][1, ]
-  expect_equal(sort(c(g2_t1$x, g2_t1$xend)), c(1 + 0.225, 2 + 0.225))
+  expect_equal(sort(c(g2_t1$x, g2_t1$xend)), c(1 + 0.2, 2 + 0.2))
   # every bracket lies above the highest bar and no two brackets share a height
   expect_true(all(b$labels$y > max(bars()$top)))
   expect_equal(anyDuplicated(b$labels$y), 0L)
@@ -134,7 +134,7 @@ test_that("the gene order of a plot can be set: panels of 'Facet by Gene', bars,
   swapped$Gene <- factor(swapped$Gene, levels = c("G2", "G1"))
   b <- significance_brackets(swapped, tests)
   g1_t1 <- b$segments[b$segments$Gene == "G1" & b$segments$xend - b$segments$x != 0, ][1, ]
-  expect_equal(sort(c(g1_t1$x, g1_t1$xend)), c(1 + 0.225, 2 + 0.225))
+  expect_equal(sort(c(g1_t1$x, g1_t1$xend)), c(1 + 0.2, 2 + 0.2))
   # genes as text are placed as ggplot2 draws them (sorted), whatever the order of the rows
   expect_equal(significance_brackets(bars()[6:1, ], tests)$segments[, c("Gene", "x", "xend")] %>% dplyr::arrange(Gene, x, xend),
                significance_brackets(bars(), tests)$segments[, c("Gene", "x", "xend")] %>% dplyr::arrange(Gene, x, xend))
@@ -162,11 +162,13 @@ test_that("the gene order of a plot can be set: panels of 'Facet by Gene', bars,
     fill <- p$scales$get_scales("fill")$palette(length(genes))
     first_sample <- built$data[[1]][round(built$data[[1]]$x) == 1, ]
     expect_equal(first_sample$fill[order(first_sample$x)], unname(fill[levels(p$data$Gene)]))
-    # the replicate points sit on the bars of their gene
-    bars_x <- tapply(built$data[[1]]$x, built$data[[1]]$group, unique)
+    # the replicate points sit on the bar of their gene: side by side, centred on the bar and within its width
+    bar_layer <- built$data[[1]]
     points_layer <- built$data[[which(vapply(p$layers, function(l) inherits(l$geom, "GeomPoint"), logical(1)))[1]]]
-    expect_true(all(abs(points_layer$x - round(points_layer$x) - (bars_x[[1]][1] - round(bars_x[[1]][1]))) < 1e-8 |
-                      points_layer$group != 1))
+    nearest <- vapply(points_layer$x, function(x) which.min(abs(bar_layer$x - x)), integer(1))
+    expect_true(all(points_layer$x > bar_layer$xmin[nearest] & points_layer$x < bar_layer$xmax[nearest]))
+    expect_equal(as.numeric(tapply(points_layer$x, nearest, mean)), bar_layer$x[sort(unique(nearest))])
+    expect_gt(length(unique(round(points_layer$x[nearest == nearest[1]], 6))), 1)
   }))
 })
 
@@ -278,11 +280,11 @@ test_that("a journal figure size sets width and height; the plot is saved in tha
     setup_single(session)
     genes <- unique(as.character(resultDdct()$relative$Gene))
     session$setInputs(SamplePickerDDCt = c("C", "T"), GenePickerDDCt = genes, plot_format_ddCq = "png",
-                      plot_w_ddCq = 85 / 25.4, plot_h_ddCq = 65 / 25.4, plot_res_ddCq = 3)
+                      plot_w_ddCq = 88 / 25.4, plot_h_ddCq = 65 / 25.4, plot_res_ddCq = 3)
     file <- output$download_plot_ddCq
     expect_match(file, "[.]png$")
     size <- dim(png::readPNG(file))
-    expect_equal(size[2:1], round(c(85, 65) / 25.4 * 300), tolerance = 2)
+    expect_equal(size[2:1], round(c(88, 65) / 25.4 * 300), tolerance = 2)
     # an empty size field falls back to the default instead of an error
     session$setInputs(plot_w_ddCq = NA)
     expect_no_error(output$download_plot_ddCq)

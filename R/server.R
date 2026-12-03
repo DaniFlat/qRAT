@@ -820,9 +820,10 @@ server <- function(input, output, session) {
   
   # --- Central qPCR plot function ---
   
-  # plot_height: height of the figure in inches (decides how much room the significance labels need)
+  # plot_width, plot_height: size of the figure in inches. The plot on screen is drawn in the size of the export and
+  # scaled to the page, so both show the same figure; the height decides how much room the significance labels need
   render_qPCR_plot <- function(df, stats_df, PlotDataCol, PlotDataError, yTitle, input_type = "dCq", export_mode = FALSE,
-                               points = NULL, plot_height = 5) {
+                               points = NULL, plot_height = 5, plot_width = 7) {
     
     # helper for the different UI suffixes
     get_input <- function(id) {
@@ -848,7 +849,10 @@ server <- function(input, output, session) {
     PlotType       <- or_default(get_input("PlotType"), "Bar Chart")
     colorPick      <- or_default(get_input("colorpicker"), "Okabe-Ito")
     fontFamily     <- or_default(get_input("plotFont"), "sans")
-    axis_text_size <- get_input("axis_text_size") %||% 10
+    axis_text_size <- get_input("axis_text_size") %||% 10     # size of all text in points
+    line_pt        <- get_input("line_width") %||% 0.5          # width of axis lines, error bars and brackets in points
+    line           <- line_width(line_pt)
+    faceted        <- isTRUE(get_input("facet_by_gene"))
     xTextAngle     <- get_input("xTextAngle") %||% 0
     plotTitle      <- get_input("plotTitle") %||% ""
     legendTitle    <- get_input("legendTitle") %||% ""   # empty field: the legend has no title
@@ -860,7 +864,7 @@ server <- function(input, output, session) {
 
     # 2. Axis titles
     xTitle <- if(nzchar(get_input("xlab_custom") %||% "")) get_input("xlab_custom") else "Sample"
-    final_yTitle <- if(nzchar(get_input("ylab_custom") %||% "")) get_input("ylab_custom") else yTitle
+    final_yTitle <- if(nzchar(get_input("ylab_custom") %||% "")) get_input("ylab_custom") else axis_title(yTitle)
     
     # 3. Sample Ordering
     x_order <- get_input("x_order")
@@ -877,6 +881,12 @@ server <- function(input, output, session) {
     gene_order <- gene_levels(df$Gene, get_input("gene_order"))
     as_gene <- function(x) factor(as.character(x), levels = gene_order)
     df$Gene <- as_gene(df$Gene)
+
+    # 3c. every gene has its place in every sample: where a sample lacks a gene the place stays empty, the other
+    # bars keep their width and position (rows without a value are not drawn)
+    df <- as.data.frame(tidyr::complete(df, Sample, Gene))
+    n_slots <- if (faceted) 1 else length(gene_order)
+    dodge <- position_dodge(bar_dodge)
 
     # 4. Colours
     numberOfGenes <- n_distinct(df$Gene)
@@ -923,13 +933,14 @@ server <- function(input, output, session) {
     df$hover_id <- paste(df$Sample, df$Gene, sep = " / ")
 
     # 6. Base plot (interactive ggiraph geoms; in the export they are drawn like ordinary geoms)
-    p <- ggplot(df, aes(x = Sample, y = !!sym(PlotDataCol), fill = Gene, color = Gene, group = Gene,
+    p <- ggplot(df, aes(x = Sample, y = !!sym(PlotDataCol), fill = Gene, group = Gene,
                         tooltip = tooltip_text, data_id = hover_id))
 
     if (PlotType == "Bar Chart") {
-      p <- p + geom_bar_interactive(stat = "identity", position = position_dodge(0.9), width = 0.7)
+      # no outline: the bar ends exactly at its value
+      p <- p + geom_bar_interactive(stat = "identity", position = dodge, width = bar_dodge * bar_fill, colour = NA, na.rm = TRUE)
     } else {
-      p <- p + geom_point_interactive(position = position_dodge(0.9), size = 3)
+      p <- p + geom_point_interactive(aes(color = Gene), position = dodge, size = 0.25 * axis_text_size, na.rm = TRUE)
     }
     
     # 7. Error Bars
@@ -939,9 +950,10 @@ server <- function(input, output, session) {
           ymin = err_low,
           ymax = err_high
         ),
-        width = 0.25,
+        width = 0.3,
+        linewidth = line,
         color = "black",
-        position = position_dodge(0.9),
+        position = dodge,
         show.legend = FALSE,
         na.rm = TRUE # values without SD (n < 2) get no error bar
       )
@@ -951,10 +963,15 @@ server <- function(input, output, session) {
     if (!is.null(points) && nrow(points) > 0) {
       points$Sample <- factor(points$Sample, levels = levels(df$Sample))
       points$Gene <- as_gene(points$Gene)
-      points <- points[!is.na(points$Gene), , drop = FALSE]
+      points <- points[!is.na(points$Gene) & !is.na(points$Sample) & !is.na(points$value), , drop = FALSE]
+    }
+    if (!is.null(points) && nrow(points) > 0) {
+      # side by side on the bar of their gene, so that replicates with nearly the same value stay visible
+      centre <- slot_position(as.integer(points$Sample), if (faceted) 1 else as.integer(points$Gene), n_slots)
+      points$x <- spread_points(centre, paste(points$Sample, points$Gene), 0.7 * bar_dodge * bar_fill / n_slots)
       p <- p + geom_point(
-        data = points, aes(x = Sample, y = value, group = Gene), inherit.aes = FALSE,
-        position = position_dodge(0.9), shape = 21, size = 1.8, fill = "white", color = "black",
+        data = points, aes(x = x, y = value), inherit.aes = FALSE,
+        shape = 21, size = 0.17 * axis_text_size, stroke = line_pt / (96 / 25.4 / 2 * 0.75), fill = "white", color = "black",
         show.legend = FALSE, na.rm = TRUE
       )
     }
@@ -968,20 +985,31 @@ server <- function(input, output, session) {
       log_baseline(c(val_vec, if (isTRUE(get_input("ShowErrorBar"))) c(df$err_low, df$err_high), points$value, ref_line), scalePick)
     }
 
-    # 8. Appearance and ggpubr
-    p <- p + scale_fill_manual(values = colourpalette) +
-      scale_color_manual(values = colourpalette)
+    # 7e. linear axis: the bars stand on the axis if nothing is drawn below zero; otherwise (dCq and ddCq values
+    # can be negative) a line marks zero, from which the bars rise or hang
+    if (!log_axis && PlotType == "Bar Chart") {
+      drawn <- c(val_vec, if (isTRUE(get_input("ShowErrorBar"))) c(df$err_low, df$err_high), points$value, ref_line)
+      drawn <- drawn[is.finite(drawn)]
+      if (length(drawn) > 0 && all(drawn >= 0)) {
+        p <- p + scale_y_continuous(expand = expansion(mult = c(0, 0.05)))
+      } else {
+        p <- p + geom_hline(yintercept = 0, colour = "black", linewidth = line)
+      }
+    }
+
+    # 8. Colours
+    p <- p + scale_fill_manual(values = colourpalette)
+    if (PlotType != "Bar Chart") p <- p + scale_color_manual(values = colourpalette)
     
     if (!is.null(ref_line)) {
       # the axis is extended to the line: with all values on one side of it the line would lie outside the plot
-      p <- p + geom_hline(yintercept = ref_line, linetype = "dashed", color = "grey50") + expand_limits(y = ref_line)
+      p <- p + geom_hline(yintercept = ref_line, linetype = "dashed", color = "grey40", linewidth = line) + expand_limits(y = ref_line)
     }
     
     # 9. Significance labels
     if (isTRUE(get_input("show_significance")) && !is.null(stats_df)) {
       stats_df$signif <- signif_symbol(stats_df$adj.p.value) # same symbols as in the statistics table
       text_size <- axis_text_size * 0.35
-      faceted <- isTRUE(get_input("facet_by_gene"))
       # share of the panel height a label needs: without this room the labels are cut off in small panels
       label_height <- label_share(axis_text_size, plot_height, faceted = faceted,
                                   panel_rows = if (faceted) ggplot2::wrap_dims(n_distinct(df$Gene))[1] else 1,
@@ -1007,9 +1035,9 @@ server <- function(input, output, session) {
         brackets$labels$Gene <- as_gene(brackets$labels$Gene)
         p <- p +
           geom_segment(data = brackets$segments, aes(x = x, xend = xend, y = y, yend = yend), inherit.aes = FALSE,
-                       colour = "black", linewidth = 0.4) +
+                       colour = "black", linewidth = line) +
           geom_text(data = brackets$labels, aes(x = x, y = y, label = label), inherit.aes = FALSE, vjust = -0.15,
-                    size = text_size, colour = "black") +
+                    size = text_size, family = fontFamily, colour = "black") +
           geom_blank(data = brackets$labels, aes(x = x, y = room), inherit.aes = FALSE)   # room for the label of the highest bracket
       }
 
@@ -1028,11 +1056,13 @@ server <- function(input, output, session) {
           data = df_merged,
           aes(x = Sample, y = label_y, label = signif, group = Gene),
           vjust = -0.5,
-          position = position_dodge(0.9),
+          position = dodge,
           size = text_size,
+          family = fontFamily,
           color = "black",
           show.legend = FALSE,
-          inherit.aes = FALSE
+          inherit.aes = FALSE,
+          na.rm = TRUE
         )
         # room above the highest label of every panel
         labelled <- df_merged[nzchar(df_merged$signif) & !is.na(df_merged$label_y) & (!log_axis | df_merged$label_y > 0), ]
@@ -1049,27 +1079,26 @@ server <- function(input, output, session) {
       }
     }
     
-    # 10. Theme and grid lines
-    p <- p + labs(x = xTitle, y = final_yTitle, title = plotTitle, fill = legendTitle, color = legendTitle) +
-      theme_qrat() +
+    # 10. Theme (see theme_qrat()): an empty title takes no room; with one panel per gene the panel names the gene
+    # and the legend would repeat it
+    legend_title <- if (nzchar(legendTitle)) legendTitle
+    legend_shown <- !faceted && legendPosition != "none"
+    # sample names that do not fit side by side are turned, unless the user has set an angle
+    if (xTextAngle == 0 && labels_overlap(levels(droplevels(df$Sample)), axis_text_size, plot_width,
+                                          columns = if (faceted) ggplot2::wrap_dims(length(gene_order))[2] else 1,
+                                          legend = if (legend_shown) gene_order)) xTextAngle <- 45
+    p <- p + labs(x = xTitle, y = final_yTitle, title = if (nzchar(plotTitle)) plotTitle, fill = legend_title, color = legend_title) +
+      theme_qrat(axis_text_size, fontFamily, line_pt) +
       theme(
-        text = element_text(size = axis_text_size, family = fontFamily),
-        plot.title = element_text(size = axis_text_size + 4, face = "bold", hjust = 0.5),
-        axis.title = element_text(size = axis_text_size + 2, face = "bold"),
         axis.text.x = element_text(
-          angle = xTextAngle, 
-          vjust = if(xTextAngle > 0) 0.5 else 1, 
-          hjust = if(xTextAngle > 0) 1 else 0.5
+          angle = xTextAngle,
+          vjust = if (xTextAngle >= 90) 0.5 else 1,
+          hjust = if (xTextAngle > 0) 1 else 0.5
         ),
-        axis.line = element_line(colour = "black", linewidth = 1),
-        axis.ticks = element_line(colour = "black", linewidth = 1),
-        legend.position = legendPosition,
-        legend.title = element_text(face = "bold"),
-        strip.text = element_text(size = axis_text_size, face = "bold"),
-        panel.grid = element_blank() # publication ready: no grid lines
+        legend.position = if (legend_shown) legendPosition else "none"
       )
-    
-    if (isTRUE(get_input("facet_by_gene"))) {
+
+    if (faceted) {
       p <- p + facet_wrap(~Gene, scales = "free_y")
     }
     
@@ -1081,7 +1110,7 @@ server <- function(input, output, session) {
     if (isTRUE(export_mode)) {
       return(p) # returns the ggplot object
     } else {
-      return(qrat_girafe(p, width_svg = 10, height_svg = 5))
+      return(qrat_girafe(p, width_svg = plot_width, height_svg = plot_height, max_width = 2 * 96 * plot_width))
     }
   }
 
@@ -1119,17 +1148,25 @@ server <- function(input, output, session) {
   prepared_MultiAbs_data <- prepared_plot(resultDdctMulti, "multiAbsolute", "absolute", "Multi", calLimmaMulti, function() input$RefsM)
   prepared_MultiRel_data <- prepared_plot(resultDdctMulti, "multiRelative", "relative", "DDCtMulti", calLimmaMulti, function() input$RefsM)
 
+  # size of a result plot in inches: the size set for its export (type_suffix = suffix of the export inputs), kept
+  # within what a figure can be (a width typed in millimetres would otherwise be drawn as 85 inches)
+  figure_size <- function(type_suffix) {
+    pmin(pmax(c(export_number(paste0("plot_w_", type_suffix), default_figure[1]),
+                export_number(paste0("plot_h_", type_suffix), default_figure[2])), 1), 30)
+  }
   # input_type selects the plot inputs of the tab (see get_input() in render_qPCR_plot)
-  result_plot <- function(prepared, input_type) {
+  result_plot <- function(prepared, input_type, type_suffix) {
     renderGirafe({
       d <- prepared()
-      render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = input_type, points = d$points)
+      size <- figure_size(type_suffix)
+      render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = input_type, points = d$points,
+                       plot_width = size[1], plot_height = size[2])
     })
   }
-  output$dcqPlot           <- result_plot(prepared_dCq_data, "dCq")
-  output$ddctRelGraph2     <- result_plot(prepared_ddCq_data, "ddCq")
-  output$ddctMultiAbsGraph <- result_plot(prepared_MultiAbs_data, "MultiAbs")
-  output$ddctRelGraphMulti <- result_plot(prepared_MultiRel_data, "MultiRel")
+  output$dcqPlot           <- result_plot(prepared_dCq_data, "dCq", "dCq")
+  output$ddctRelGraph2     <- result_plot(prepared_ddCq_data, "ddCq", "ddCq")
+  output$ddctMultiAbsGraph <- result_plot(prepared_MultiAbs_data, "MultiAbs", "Multi")
+  output$ddctRelGraphMulti <- result_plot(prepared_MultiRel_data, "MultiRel", "DDCtMulti")
 
 
 
@@ -1872,11 +1909,15 @@ server <- function(input, output, session) {
       "technical replicates only: SD, SEM and statistics describe the measurement precision of this experiment, not the variation between biological samples"
     }
   }
+  # the plot as in the download: in the figure size set for the export (attribute "size", inches)
   export_plot <- function(prepared, input_type) {
     d <- safely(prepared())
     if (is.null(d)) return(NULL)
-    safely(render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = input_type,
-                            export_mode = TRUE, points = d$points))
+    size <- figure_size(input_type)   # here input_type is the suffix of the export inputs
+    p <- safely(render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = input_type,
+                                 export_mode = TRUE, points = d$points, plot_width = size[1], plot_height = size[2]))
+    if (!is.null(p)) attr(p, "size") <- size
+    p
   }
 
   # content: function returning the arguments of report_page() (title, parameters, tables, plots, app_version)
@@ -2071,11 +2112,16 @@ server <- function(input, output, session) {
   # type_suffix = suffix of the export inputs in the sidebar (plot_format_*, plot_w_*, plot_h_*, plot_res_*, plot_preset_*)
   export_number <- function(id, default) { v <- input[[id]]; if (is.null(v) || is.na(v) || v <= 0) default else v }
   save_result_plot <- function(file, d, type_suffix, fmt) {
-    height <- export_number(paste0("plot_h_", type_suffix), 5)
+    size <- figure_size(type_suffix)
     p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = type_suffix, export_mode = TRUE,
-                          points = d$points, plot_height = height)
-    ggsave(filename = file, plot = p, device = fmt, units = "in",
-           width = export_number(paste0("plot_w_", type_suffix), 7), height = height,
+                          points = d$points, plot_width = size[1], plot_height = size[2])
+    # pdf: the pdf device writes the text as text in Helvetica, which journals ask for, but knows no characters
+    # beyond Latin-1; names with such characters (a deletion mutant written with a Greek delta) are written by the
+    # cairo device, which embeds the font
+    titles <- lapply(c("title", "x", "y", "fill", "colour"), function(name) p$labels[[name]])
+    names_and_titles <- c(as.character(p$data$Sample), as.character(p$data$Gene), unlist(Filter(is.character, titles)))
+    device <- if (fmt == "pdf" && beyond_latin1(names_and_titles) && isTRUE(capabilities("cairo"))) grDevices::cairo_pdf else fmt
+    ggsave(filename = file, plot = p, device = device, units = "in", width = size[1], height = size[2],
            dpi = 100 * export_number(paste0("plot_res_", type_suffix), 3))
   }
   # file names of the downloads: qRAT_plot_<dCq|ddCq>[_multi_plate]_<date>
@@ -2101,13 +2147,23 @@ server <- function(input, output, session) {
       }
     )
   }
-  # a journal figure size sets width and height (inches)
+  # a journal figure size sets width and height (inches); the list shows the size that is set, "Custom" for any other
+  # (width and height typed by hand or loaded from a settings file)
   lapply(c("dCq", "ddCq", "Multi", "DDCtMulti"), function(type_suffix) {
     observeEvent(input[[paste0("plot_preset_", type_suffix)]], {
       size <- figure_sizes[[input[[paste0("plot_preset_", type_suffix)]]]]
       if (is.null(size)) return()
       updateNumericInput(session, paste0("plot_w_", type_suffix), value = round(size[1] / 25.4, 2))
       updateNumericInput(session, paste0("plot_h_", type_suffix), value = round(size[2] / 25.4, 2))
+    }, ignoreInit = TRUE)
+    observeEvent(list(input[[paste0("plot_w_", type_suffix)]], input[[paste0("plot_h_", type_suffix)]]), {
+      set <- c(input[[paste0("plot_w_", type_suffix)]], input[[paste0("plot_h_", type_suffix)]])
+      if (length(set) != 2 || anyNA(set)) return()
+      match <- names(figure_sizes)[vapply(figure_sizes, function(s) all(abs(round(s / 25.4, 2) - set) < 0.006), logical(1))]
+      preset <- if (length(match) > 0) match[1] else ""
+      if (!identical(preset, input[[paste0("plot_preset_", type_suffix)]] %||% "")) {
+        updateSelectInput(session, paste0("plot_preset_", type_suffix), selected = preset)
+      }
     }, ignoreInit = TRUE)
   })
 
