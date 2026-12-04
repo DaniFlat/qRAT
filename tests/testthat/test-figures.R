@@ -217,7 +217,10 @@ test_that("on a logarithmic axis the bars start below all values and every error
     # the error bars are those of the ddCq value, with or without the option "Asymmetric Error"
     expect_equal(d$plot_df$err_low, 2^-(rel$ddCt + rel$ddCt.sd))
     expect_equal(d$plot_df$err_high, 2^-(rel$ddCt - rel$ddCt.sd))
-    expect_equal(plot_values(d)$error_bar_low, d$plot_df$err_low)
+    # the csv has the error bars that are drawn: none for the calibrator (error zero)
+    calibrator <- d$plot_df$Sample == input$Mock
+    expect_equal(plot_values(d)$error_bar_low[!calibrator], d$plot_df$err_low[!calibrator])
+    expect_true(all(is.na(plot_values(d)$error_bar_low[calibrator])))
 
     # a spread of two cycles: fold change - SD is negative, which a logarithmic axis cannot show
     wide <- rel
@@ -231,20 +234,23 @@ test_that("on a logarithmic axis the bars start below all values and every error
       bars <- layer_of(p, "GeomBar")
       errors <- layer_of(p, "GeomErrorbar")
       expect_equal(nrow(errors), nrow(w$plot_df), info = axis)
-      expect_true(all(is.finite(errors$ymin) & is.finite(errors$ymax)), info = axis)
+      # the calibrator (error zero) has no error bar, every other value has one
+      drawn <- !is.na(errors$ymin)
+      expect_equal(drawn, round(errors$x) != match("C", levels(p$data$Sample)), info = axis)
+      expect_true(all(is.finite(errors$ymin[drawn]) & is.finite(errors$ymax[drawn])), info = axis)
       # the bars rise from the lower end of the axis; bars and error bars lie above it
       expect_true(all(bars$ymin == 0 & bars$ymax > 0), info = axis)
-      expect_true(all(errors$ymin > 0), info = axis)
+      expect_true(all(errors$ymin[drawn] > 0), info = axis)
       expect_equal(ggplot2::ggplot_build(p)$layout$panel_params[[1]]$y.range[1], 0, info = axis)
       # every error bar is symmetric around the end of its bar on this axis
-      expect_equal(errors$ymax - bars$ymax, bars$ymax - errors$ymin, info = axis)
+      expect_equal((errors$ymax - bars$ymax)[drawn], (bars$ymax - errors$ymin)[drawn], info = axis)
     }
 
     # dot plot: no bars, the axis has room at both ends
     session$setInputs(PlotTypeDDCt = "Dot Plot")
     p <- render_qPCR_plot(w$plot_df, NULL, w$col_val, w$err_col, w$ylab, input_type = "ddCq", export_mode = TRUE)
     built <- ggplot2::ggplot_build(p)
-    expect_lt(built$layout$panel_params[[1]]$y.range[1], min(layer_of(p, "GeomErrorbar")$ymin))
+    expect_lt(built$layout$panel_params[[1]]$y.range[1], min(layer_of(p, "GeomErrorbar")$ymin, na.rm = TRUE))
 
     # linear axis: value +/- error, unless "Asymmetric Error" is switched on
     session$setInputs(PlotTypeDDCt = "Bar Chart", scaleDDCt = "normal")
@@ -263,7 +269,9 @@ test_that("the values behind a plot are exported with readable column names", {
     v <- plot_values(prepared_ddCq_data())
     expect_equal(names(v), c("Sample", "Gene", "FC", "FC.sem", "error_bar_low", "error_bar_high", "n"))
     expect_equal(v$FC, resultDdct()$relative$FC)
-    expect_equal(v$error_bar_high - v$FC, v$FC.sem)
+    shown <- v$Sample != input$Mock     # the calibrator has no error bar
+    expect_equal((v$error_bar_high - v$FC)[shown], v$FC.sem[shown])
+    expect_true(all(is.na(v$error_bar_high[!shown]) & v$FC.sem[!shown] == 0))
     expect_equal(names(plot_values(prepared_dCq_data()))[3:4], c("RQ", "RQ.sd"))
     session$setInputs(PlotData = "-dCq")
     expect_equal(names(plot_values(prepared_dCq_data()))[3:4], c("minus_dCq", "dCq.sd"))

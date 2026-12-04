@@ -44,32 +44,35 @@ test_that("technical replicates: the replicate values average to the dCq and car
     expect_length(u, 3)
     expect_equal(mean(u), q$summary$dCt[q$summary$Sample == smp & q$summary$Gene == "T"])
   }
-  # target replicate j minus reference replicate j (one reference gene, same numbers)
+  # with as many reference as target values the replicate values have the SD of the table
   u <- quantify(d, "R1")$units
   ctrl <- u$dCq[u$Sample == "Ctrl" & u$Gene == "T"]
-  expect_equal(ctrl, c(24.0 - 18.0, 24.3 - 18.2, 24.9 - 18.7))
-  # fewer reference values than target values: the reference values are used again
+  target <- c(24.0, 24.3, 24.9); reference <- c(18.0, 18.2, 18.7)
+  expect_equal(sd(ctrl), sqrt(sd(target)^2 + sd(reference)^2))
+  expect_equal(ctrl, mean(target) - mean(reference) + (target - mean(target)) * sqrt(1 + var(reference) / var(target)))
+  # the order of the wells does not matter (no pairing of target well j with reference well j)
+  turned <- d
+  i <- turned$Sample == "Ctrl" & turned$Gene == "R1"
+  turned$Ct[i] <- rev(turned$Ct[i])
+  expect_equal(quantify(turned, "R1")$units, u)
+  # fewer reference values than target values: the values carry the uncertainty of a reference mean of two
   less <- d[!(d$Sample == "Ctrl" & d$Gene == "R1" & d$rp.num == "3"), ]
   ctrl <- quantify(less, "R1")$units
   ctrl <- ctrl$dCq[ctrl$Sample == "Ctrl" & ctrl$Gene == "T"]
-  # reference values 18.0, 18.2, 18.0 again; their deviations are scaled by 1.5 so that the three dCq values
-  # imply the uncertainty of a reference mean of two values (see paired_deviation())
-  target <- c(24.0, 24.3, 24.9); reference <- c(18.0, 18.2, 18.0)
-  expect_equal(ctrl, (mean(target) - mean(c(18.0, 18.2))) + (target - mean(target)) - 1.5 * (reference - mean(reference)))
   expect_equal(mean(ctrl), mean(target) - mean(c(18.0, 18.2)))
+  expect_equal(var(ctrl) / 3, var(target) / 3 + var(c(18.0, 18.2)) / 2)
 })
 
-test_that("the scaling of re-used or unused reference values gives the right variance of the mean", {
-  set.seed(8)
-  check <- function(k, m, runs = 20000) {
-    v <- replicate(runs, stats::var(paired_deviation(rnorm(m), k)))
-    mean(v) / k            # implied variance of the mean, should be 1 / m
-  }
-  expect_equal(check(3, 3), 1 / 3, tolerance = 0.05)
-  expect_equal(check(3, 2), 1 / 2, tolerance = 0.05)   # fewer reference values than target values
-  expect_equal(check(4, 2), 1 / 2, tolerance = 0.05)
-  expect_equal(check(2, 4), 1 / 4, tolerance = 0.05)   # more reference values than target values
-  expect_equal(paired_deviation(18.3, 3), c(0, 0, 0))  # a single reference value: uncertainty unknown
+test_that("replicate_deviation(): spread of target and reference, independent of the order", {
+  t <- c(24.0, 24.3, 24.9)
+  expect_equal(replicate_deviation(t, 0.04 / 3), (t - mean(t)) * sqrt((var(t) + 0.04) / var(t)))
+  expect_equal(replicate_deviation(rev(t), 0.04 / 3), rev(replicate_deviation(t, 0.04 / 3)))
+  expect_equal(replicate_deviation(t, NA), t - mean(t))           # a single reference value: uncertainty unknown
+  expect_equal(replicate_deviation(24.1, 0.01), 0)                 # one target value
+  flat <- replicate_deviation(c(24, 24, 24), 0.01)                 # target without spread: the reference spread remains
+  expect_equal(mean(flat), 0)
+  expect_equal(var(flat), 3 * 0.01)
+  expect_equal(replicate_deviation(c(24, 24), 0), c(0, 0))
 })
 
 test_that("the result tables agree with the ddCt package and label SD and SEM correctly", {

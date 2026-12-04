@@ -162,7 +162,7 @@ test_that("example 8: reference gene stability with geNorm, NormFinder and BestK
 
   genorm <- run_genorm_logic(cq)
   expect_equal(genorm$Gene, c("A", "B", "C", "D"))
-  expect_equal(round(genorm$M, 3), c(0.137, 0.137, 0.303, 0.422))
+  expect_equal(round(genorm$M, 3), c(0.137, 0.137, 0.386, 0.540))   # own M of C (of A, B, C) and D (of all four)
   bk <- run_bestkeeper(cq)
   expect_equal(round(bk$SD[match(c("A", "B", "C", "D"), bk$Gene)], 3), c(0.400, 0.433, 0.400, 0.633))
 })

@@ -81,7 +81,7 @@ plate_view_plot <- function(pv, row_id, selected = character(0)) {
   pv$row_id <- as.character(row_id)
   pv$col <- as.integer(pv$num)
   pv$row_letter <- factor(pv$text, levels = rev(sort(unique(pv$text))))
-  pv$tooltip <- paste0("<b>Well ", pv$text, pv$num, "</b><br>Sample: ", pv$Sample, "<br>Gene: ", pv$Gene,
+  pv$tooltip <- paste0("<b>Well ", pv$text, pv$num, "</b><br>Sample: ", html_text(pv$Sample), "<br>Gene: ", html_text(pv$Gene),
                        "<br>Cq: ", ifelse(is.na(pv$Ct), "NA", round(pv$Ct, 2)))
   p <- ggplot(pv, aes(x = col, y = row_letter, fill = Ct, tooltip = tooltip, data_id = row_id)) +
     geom_tile_interactive(color = "white", linewidth = 0.6) +
@@ -135,7 +135,7 @@ replicate_status_plot <- function(bad, data) {
   colours <- c("used" = "#A6CEE3", "removed by the filter" = "#1F78B4", "no Cq value" = "grey80")
   together <- bind_rows(used, not_used) %>% mutate(status = factor(status, levels = names(colours)))
   p <- ggplot(together, aes(x = Sample, y = n, fill = status,
-                            tooltip = paste0("<b>", Sample, "</b><br>", status, ": ", n), data_id = paste(Sample, status))) +
+                            tooltip = paste0("<b>", html_text(Sample), "</b><br>", status, ": ", n), data_id = paste(Sample, status))) +
     geom_col_interactive(position = position_stack(reverse = TRUE), color = "black", linewidth = 0.5) +
     scale_fill_manual(values = colours, name = NULL) +
     scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
@@ -167,7 +167,7 @@ dodged_positions <- function(sample, gene, dodge = 0.8, spread = 0.5) {
 replicate_boxplot <- function(data) {
   df <- as.data.frame(data) %>% filter(!is.na(Ct))
   plate <- if ("PlateNumber" %in% names(df)) paste0("Plate ", df$PlateNumber, ", ") else ""
-  df$tooltip <- paste0("<b>", df$Sample, " / ", df$Gene, "</b><br>", plate, "Well ", df$Well, "<br>Cq: ", round(df$Ct, 2))
+  df$tooltip <- paste0("<b>", html_text(df$Sample), " / ", html_text(df$Gene), "</b><br>", plate, "Well ", df$Well, "<br>Cq: ", round(df$Ct, 2))
   df$point_id <- paste0("pt", seq_len(nrow(df)))
   df$Sample <- factor(as.character(df$Sample))
   df$Gene <- factor(as.character(df$Gene))
@@ -196,7 +196,7 @@ genorm_description <- function() {
       style = "background-color: #f8f9fa; border-left: 5px solid #2ecc71; padding: 15px; margin: 10px 0;",
       tags$b("Interpretation:"),
       tags$ul(
-        tags$li(tags$b("M value:"), " average pairwise variation of a gene with all other candidate genes."),
+        tags$li(tags$b("M value:"), " average pairwise variation of a gene with the other candidate genes, in the set from which it was excluded (the two most stable genes share the M of their pair)."),
         tags$li(tags$b("Rule of Thumb:"), " A lower M value indicates higher expression stability."),
         tags$li("Values ", tags$b("< 0.5"), " are generally considered stable in homogeneous samples (up to 1 in heterogeneous samples).")
       )
@@ -246,7 +246,7 @@ bestkeeper_description <- function() {
 stability_plot <- function(res, title, value = "M") {
   label <- switch(value, M = "geNorm M value", Stability = "NormFinder stability value", "BestKeeper SD [± Cq]")
   res$stability <- res[[value]]
-  res$tooltip <- paste0("<b>", res$Gene, "</b><br>", label, ": ", round(res$stability, 4), "<br>Rank: ", res$Rank,
+  res$tooltip <- paste0("<b>", html_text(res$Gene), "</b><br>", label, ": ", round(res$stability, 4), "<br>Rank: ", res$Rank,
                         if (!is.null(res$Coverage)) paste0("<br>Plate Coverage: ", res$Coverage) else "")
   p <- ggplot(res, aes(x = reorder(Gene, stability), y = stability, fill = stability, tooltip = tooltip, data_id = Gene)) +
     geom_bar_interactive(stat = "identity", alpha = 0.8) +
@@ -309,6 +309,12 @@ slot_position <- function(sample, gene, n_genes, dodge = bar_dodge) {
 ## share of the distance between two samples that the bars of one sample take, and the share of its place a bar fills
 bar_dodge <- 0.8
 bar_fill <- 0.9
+## plot type "Box Plot": replicates per sample and gene from which a box is drawn (see box_summary()); with fewer
+## the single values are shown (Krzywinski & Altman 2014, Nat Methods 11:119)
+box_min_n <- 5
+
+## names from the data file as text in the HTML tooltips of ggiraph ("<", "&" and quotes would be read as markup)
+html_text <- function(x) htmltools::htmlEscape(as.character(x))
 
 ## TRUE if the sample names do not fit side by side below the x axis: estimated from the size of the figure, with
 ## 0.56 of the font size as width of a character (Arial/Helvetica)
@@ -342,6 +348,17 @@ log_baseline <- function(values, base_name = "log2") {
   min(v) / base^(0.1 * max(log(max(v) / min(v), base), 1))
 }
 
+## ticks of a log2 axis: powers of two, every k-th power for a wide range (at most about n ticks), always counted from
+## 1 = 2^0, so that 1 (no change, the level of the calibrator) is labelled whenever it lies within the axis
+log2_breaks <- function(limits, n = 6) {
+  limits <- range(limits[is.finite(limits) & limits > 0])
+  if (!all(is.finite(limits))) return(numeric(0))
+  powers <- seq(floor(log2(limits[1])), ceiling(log2(limits[2])))
+  step <- max(1, round((length(powers) - 1) / (n - 1)))
+  powers <- powers[powers %% step == 0]
+  2^powers[2^powers >= limits[1] * (1 - 1e-9) & 2^powers <= limits[2] * (1 + 1e-9)]
+}
+
 ## logarithmic y axis; "log2": ticks at the powers of two, labelled with the value itself (0.25, 0.5, 1, 2, 4),
 ## "log10": tick labels written as powers (10^-1, 10^2)
 ##   baseline: value at which bars start and the axis begins (see log_baseline()); NULL for plots without bars
@@ -357,7 +374,7 @@ log_y_scale <- function(base_name, baseline = NULL) {
   expand <- if (is.null(baseline)) waiver() else expansion(mult = c(0, 0.05))
   if (base == 2) {
     return(scale_y_continuous(
-      trans = trans, breaks = scales::breaks_log(n = 6, base = 2), expand = expand,
+      trans = trans, breaks = log2_breaks, expand = expand,
       labels = function(x) format(x, scientific = FALSE, drop0trailing = TRUE, trim = TRUE, digits = 3)
     ))
   }
@@ -430,9 +447,9 @@ significance_brackets <- function(df, stats, faceted = FALSE, log_axis = FALSE, 
                         if (faceted) 1 else length(gene_order), dodge)
   df <- df[!is.na(df$value) & !is.na(df$Sample) & (!log_axis | df$value > 0), ]
   stats <- stats[!is.na(stats$adj.p.value) & stats$adj.p.value <= 0.05, ]
-  key <- paste(df$Sample, df$Gene)
-  stats$x1 <- df$x[match(paste(stats$group1, stats$genes), key)]
-  stats$x2 <- df$x[match(paste(stats$group2, stats$genes), key)]
+  key <- paste(df$Sample, df$Gene, sep = "\r")
+  stats$x1 <- df$x[match(paste(stats$group1, stats$genes, sep = "\r"), key)]
+  stats$x2 <- df$x[match(paste(stats$group2, stats$genes, sep = "\r"), key)]
   stats <- stats[!is.na(stats$x1) & !is.na(stats$x2), ]
   if (nrow(stats) == 0) return(NULL)
   stats$label <- signif_symbol(stats$adj.p.value)
@@ -541,7 +558,7 @@ replicate_overview_plot <- function(overview) {
   df$Sample <- factor(df$Sample, levels = rev(unique(as.character(df$Sample))))
   df$Gene <- factor(df$Gene, levels = unique(as.character(df$Gene)))
   plate <- if ("PlateNumber" %in% names(df)) paste0("Plate ", df$PlateNumber, "<br>") else ""
-  df$tooltip <- paste0("<b>", df$Sample, " / ", df$Gene, "</b><br>", plate, df$Status, "<br>Valid wells: ", df$Valid, " of ", df$Wells,
+  df$tooltip <- paste0("<b>", html_text(df$Sample), " / ", html_text(df$Gene), "</b><br>", plate, df$Status, "<br>Valid wells: ", df$Valid, " of ", df$Wells,
                        ifelse(is.na(df$Mean), "", paste0("<br>Mean Cq: ", round(df$Mean, 2))),
                        ifelse(is.na(df$SD), "", paste0("<br>SD: ", round(df$SD, 2))))
   df$tile_id <- paste0("tile", seq_len(nrow(df)))
@@ -614,7 +631,7 @@ expression_heatmap <- function(em) {
                    raw = as.vector(m), value = as.vector(centred), stringsAsFactors = FALSE)
   df$x <- match(df$label, colnames(m)[cols$order])
   df$y <- G + 1 - match(df$Gene, rownames(m)[rows$order])
-  df$tooltip <- paste0("<b>", df$Gene, "</b><br>", df$label, ifelse(df$group == df$label, "", paste0(" (", df$group, ")")),
+  df$tooltip <- paste0("<b>", html_text(df$Gene), "</b><br>", html_text(df$label), ifelse(df$group == df$label, "", paste0(" (", html_text(df$group), ")")),
                        ifelse(is.na(df$raw), "<br>no value",
                               paste0("<br>-dCq: ", round(df$raw, 2), "<br>Difference to the gene mean: ", sprintf("%+.2f", df$value),
                                      " (", signif(2^df$value, 3), "-fold)")))
@@ -653,7 +670,7 @@ expression_heatmap <- function(em) {
 ##   pca: from expression_pca() (with scores)
 pca_plot <- function(pca) {
   df <- pca$scores
-  df$tooltip <- paste0("<b>", df$label, "</b>", ifelse(df$group == df$label, "", paste0("<br>", df$group)),
+  df$tooltip <- paste0("<b>", html_text(df$label), "</b>", ifelse(df$group == df$label, "", paste0("<br>", html_text(df$group))),
                        "<br>PC1: ", round(df$PC1, 2), "<br>PC2: ", round(df$PC2, 2))
   df$point_id <- paste0("pc", seq_len(nrow(df)))
   left_out <- if (pca$dropped > 0) paste0("; ", pca$dropped, " gene(s) without a value in every ", pca$level, " left out") else ""
@@ -664,7 +681,9 @@ pca_plot <- function(pca) {
     scale_x_continuous(expand = expansion(mult = 0.12)) + scale_y_continuous(expand = expansion(mult = 0.15)) +
     labs(title = "Principal Component Analysis", subtitle = paste0("-dCq of ", pca$genes, " target genes", left_out),
          x = sprintf("PC1 (%.0f %% of the variance)", pca$share[1]), y = sprintf("PC2 (%.0f %% of the variance)", pca$share[2]), colour = "Sample") +
-    qc_theme() + theme(legend.position = if (all(df$group == df$label)) "none" else "right")
+    # numbers on the x axis are not turned (qc_theme() turns the sample names of the other quality plots)
+    qc_theme() + theme(legend.position = if (all(df$group == df$label)) "none" else "right",
+                       axis.text.x = element_text(angle = 0, hjust = 0.5))
   if (length(unique(df$group)) <= 8) p <- p + scale_colour_brewer(palette = "Dark2")
   qrat_girafe(p, width_svg = 7, height_svg = 5)
 }

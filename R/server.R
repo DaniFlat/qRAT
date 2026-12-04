@@ -86,7 +86,7 @@ server <- function(input, output, session) {
 
   # replicate number per Sample/Gene (in file order) for the data view
   add_replicate_number <- function(d) {
-    d$rp.num <- ave(d$Sample, paste(d$Sample, d$Gene), FUN = seq_along)
+    d$rp.num <- ave(d$Sample, paste(d$Sample, d$Gene, sep = "\r"), FUN = seq_along)
     d
   }
 
@@ -354,13 +354,14 @@ server <- function(input, output, session) {
     validate(need(!is.null(info), "No results yet: choose the calibrator (control) in the sidebar of the tab Relative ddCq."))
   }
 
-  # list(relative, absolute, units_abs, units_rel, basis) - see ddct_tables() in quantification.R
+  # list(relative, absolute, units_abs, units_rel, basis, calibrator) - see ddct_tables() in quantification.R
   resultDdct <- reactive({
     info <- setData()
     if (is.null(info) || is.null(info$data.ddct)) return(NULL)
     if (!valid_choice(input$Mock, input$Refs, info$CompSamples)) return(NULL)
     tabs <- ddct_tables(info$data.ddct, input$Mock, input$Refs, info$analysis, info$na.value)
-    list(relative = tabs$relative, absolute = tabs$absolute, units_abs = tabs$units_abs, units_rel = tabs$units_rel, basis = tabs$basis)
+    list(relative = tabs$relative, absolute = tabs$absolute, units_abs = tabs$units_abs, units_rel = tabs$units_rel, basis = tabs$basis,
+         calibrator = input$Mock)
   })
 
   # list(multiRelative, multiAbsolute, elist); n counts the valid replicates over all plates
@@ -372,7 +373,7 @@ server <- function(input, output, session) {
     if (!valid_choice(input$MockM, input$RefsM, info$CompSamples)) return(NULL)
     tabs <- ddct_tables(info$data.ddct, input$MockM, input$RefsM, info$SamplesAnalysed, info$na.value)
     list(multiRelative = tabs$relative, multiAbsolute = tabs$absolute, units_abs = tabs$units_abs, units_rel = tabs$units_rel,
-         basis = tabs$basis, elist = tabs$elist)
+         basis = tabs$basis, elist = tabs$elist, calibrator = input$MockM)
   })
 
 
@@ -822,8 +823,10 @@ server <- function(input, output, session) {
   
   # plot_width, plot_height: size of the figure in inches. The plot on screen is drawn in the size of the export and
   # scaled to the page, so both show the same figure; the height decides how much room the significance labels need
+  # points: values of the single replicates (replicate_points());  box: their boxes for the plot type "Box Plot"
+  # (box_summary())
   render_qPCR_plot <- function(df, stats_df, PlotDataCol, PlotDataError, yTitle, input_type = "dCq", export_mode = FALSE,
-                               points = NULL, plot_height = 5, plot_width = 7) {
+                               points = NULL, plot_height = 5, plot_width = 7, box = NULL) {
     
     # helper for the different UI suffixes
     get_input <- function(id) {
@@ -867,15 +870,12 @@ server <- function(input, output, session) {
     final_yTitle <- if(nzchar(get_input("ylab_custom") %||% "")) get_input("ylab_custom") else axis_title(yTitle)
     
     # 3. Sample Ordering
+    # always a factor; samples not (yet) in the order list come last: the list is updated one step after the
+    # data, e.g. after grouping or a new file, and the plot must not fail or lose samples in between
     x_order <- get_input("x_order")
-    if (!is.null(x_order) && length(x_order) > 0) {
-      existing_samples <- intersect(x_order, unique(df$Sample))
-      if (length(existing_samples) > 0) {
-        df$Sample <- factor(df$Sample, levels = existing_samples)
-      }
-    } else {
-      df$Sample <- as.factor(df$Sample)
-    }
+    samples_now <- unique(as.character(df$Sample))
+    existing_samples <- intersect(as.character(x_order), samples_now)
+    df$Sample <- factor(as.character(df$Sample), levels = c(existing_samples, sort(setdiff(samples_now, existing_samples))))
     
     # 3b. Gene order ("Gene Ordering"): bars within a sample, legend, colours and the panels of "Facet by Gene"
     gene_order <- gene_levels(df$Gene, get_input("gene_order"))
@@ -917,20 +917,53 @@ server <- function(input, output, session) {
     
     # error bars that are not symmetric around the value are named by their ends
     asymmetric <- isTRUE(any(abs(df$err_low + df$err_high - 2 * val_vec) > 1e-9 * pmax(abs(val_vec), 1), na.rm = TRUE))
+    error_name <- if (identical(get_input("error_type"), "sem")) "SEM" else "SD"   # named in the tooltip, as in a figure legend
     error_text <- if (asymmetric) {
-      paste0("<br><b>Error bar:</b> ", ifelse(is.na(df$err_low), "&ndash; (no SD)", paste0(display_number(df$err_low), " &ndash; ", display_number(df$err_high))))
+      paste0("<br><b>Error bar (", error_name, "):</b> ", ifelse(is.na(df$err_low), "&ndash; (no SD)", paste0(display_number(df$err_low), " &ndash; ", display_number(df$err_high))))
     } else {
-      paste0("<br><b>Error:</b> ", ifelse(is.na(err_vec), "&ndash; (no SD)", display_number(err_vec)))
+      paste0("<br><b>", error_name, ":</b> ", ifelse(is.na(err_vec), "&ndash; (no SD)", display_number(err_vec)))
     }
 
     df$tooltip_text <- paste0(
-      "<b>Sample:</b> ", df$Sample,
-      "<br><b>Gene:</b> ", df$Gene,
+      "<b>Sample:</b> ", html_text(df$Sample),
+      "<br><b>Gene:</b> ", html_text(df$Gene),
       "<br><b>Value:</b> ", display_number(val_vec),
       error_text,
       if (!is.null(df$n)) paste0("<br><b>n:</b> ", df$n) else ""
     )
     df$hover_id <- paste(df$Sample, df$Gene, sep = " / ")
+
+    # an error of zero (the calibrator of a ddCq plot) is not drawn: it would be a cap line lying on the bar
+    no_spread <- !is.na(df$err_low) & !is.na(df$err_high) & df$err_high - df$err_low <= 1e-12 * pmax(abs(val_vec), 1)
+    df$err_low[no_spread] <- NA
+    df$err_high[no_spread] <- NA
+
+    # box plot: a box for every sample and gene with at least box_min_n replicates (see box_summary()). A box takes
+    # the place of mean and error bar; values with fewer replicates are drawn as their mean (a line) with error bar
+    # and replicates, the calibrator of a ddCq plot as a line
+    box_plot <- PlotType == "Box Plot"
+    box_cols <- c("whisker_low", "q1", "median", "q3", "whisker_high")
+    df[box_cols] <- NA_real_
+    if (box_plot && !is.null(box) && nrow(box) > 0) {
+      df[box_cols] <- box[match(paste(df$Sample, df$Gene, sep = "\r"), paste(box$Sample, box$Gene, sep = "\r")), box_cols]
+    }
+    boxed <- box_plot & !is.na(df$q1) & !is.na(val_vec)
+    df$err_low[boxed] <- NA
+    df$err_high[boxed] <- NA
+    df$tooltip_text[boxed] <- paste0(
+      "<b>Sample:</b> ", html_text(df$Sample), "<br><b>Gene:</b> ", html_text(df$Gene),
+      "<br><b>Median:</b> ", display_number(df$median),
+      "<br><b>Quartiles:</b> ", display_number(df$q1), " &ndash; ", display_number(df$q3),
+      "<br><b>Whiskers:</b> ", display_number(df$whisker_low), " &ndash; ", display_number(df$whisker_high),
+      "<br><b>Mean:</b> ", display_number(val_vec),
+      if (!is.null(df$n)) paste0("<br><b>n:</b> ", df$n) else ""
+    )[boxed]
+    if (box_plot) {
+      # the same places as the bars of a bar chart
+      df$x_mid <- slot_position(as.integer(df$Sample), if (faceted) 1 else as.integer(df$Gene), n_slots)
+      df$x_low <- df$x_mid - bar_dodge * bar_fill / n_slots / 2
+      df$x_high <- df$x_mid + bar_dodge * bar_fill / n_slots / 2
+    }
 
     # 6. Base plot (interactive ggiraph geoms; in the export they are drawn like ordinary geoms)
     p <- ggplot(df, aes(x = Sample, y = !!sym(PlotDataCol), fill = Gene, group = Gene,
@@ -939,6 +972,29 @@ server <- function(input, output, session) {
     if (PlotType == "Bar Chart") {
       # no outline: the bar ends exactly at its value
       p <- p + geom_bar_interactive(stat = "identity", position = dodge, width = bar_dodge * bar_fill, colour = NA, na.rm = TRUE)
+    } else if (box_plot) {
+      boxes <- df[boxed, , drop = FALSE]
+      means <- df[!boxed & !is.na(val_vec), , drop = FALSE]
+      p <- p + geom_blank(na.rm = TRUE)          # the samples on the x axis; everything else is placed by numbers
+      if (nrow(means) > 0) {
+        p <- p + geom_segment_interactive(
+          data = means, aes(x = x_low, xend = x_high, y = !!sym(PlotDataCol), yend = !!sym(PlotDataCol), colour = Gene,
+                            tooltip = tooltip_text, data_id = hover_id),
+          inherit.aes = FALSE, linewidth = 2 * line, lineend = "butt"
+        )
+      }
+      if (nrow(boxes) > 0) {
+        p <- p +
+          geom_segment(data = boxes, aes(x = x_mid, xend = x_mid, y = whisker_low, yend = q1), inherit.aes = FALSE,
+                       colour = "black", linewidth = line) +
+          geom_segment(data = boxes, aes(x = x_mid, xend = x_mid, y = q3, yend = whisker_high), inherit.aes = FALSE,
+                       colour = "black", linewidth = line) +
+          geom_rect_interactive(data = boxes, aes(xmin = x_low, xmax = x_high, ymin = q1, ymax = q3, fill = Gene,
+                                                  tooltip = tooltip_text, data_id = hover_id),
+                                inherit.aes = FALSE, colour = "black", linewidth = line) +
+          geom_segment(data = boxes, aes(x = x_low, xend = x_high, y = median, yend = median), inherit.aes = FALSE,
+                       colour = "black", linewidth = 2 * line, lineend = "butt")
+      }
     } else {
       p <- p + geom_point_interactive(aes(color = Gene), position = dodge, size = 0.25 * axis_text_size, na.rm = TRUE)
     }
@@ -960,6 +1016,14 @@ server <- function(input, output, session) {
     }
 
     # 7b. single replicates on top of the bars (see replicate_points() in analysis.R)
+    # box plot with "Replicates" switched off: a box stands for its replicates, only its outliers are drawn; values
+    # without a box keep their points, which are all that is known about their spread
+    if (box_plot && !is.null(points) && nrow(points) > 0 && !isTRUE(get_input("show_points"))) {
+      i <- match(paste(points$Sample, points$Gene, sep = "\r"), paste(df$Sample, df$Gene, sep = "\r"))
+      in_box <- boxed[i] %in% TRUE
+      outlier <- in_box & (points$value < df$whisker_low[i] | points$value > df$whisker_high[i])
+      points <- points[!in_box | outlier, , drop = FALSE]
+    }
     if (!is.null(points) && nrow(points) > 0) {
       points$Sample <- factor(points$Sample, levels = levels(df$Sample))
       points$Gene <- as_gene(points$Gene)
@@ -968,7 +1032,7 @@ server <- function(input, output, session) {
     if (!is.null(points) && nrow(points) > 0) {
       # side by side on the bar of their gene, so that replicates with nearly the same value stay visible
       centre <- slot_position(as.integer(points$Sample), if (faceted) 1 else as.integer(points$Gene), n_slots)
-      points$x <- spread_points(centre, paste(points$Sample, points$Gene), 0.7 * bar_dodge * bar_fill / n_slots)
+      points$x <- spread_points(centre, paste(points$Sample, points$Gene, sep = "\r"), 0.7 * bar_dodge * bar_fill / n_slots)
       p <- p + geom_point(
         data = points, aes(x = x, y = value), inherit.aes = FALSE,
         shape = 21, size = 0.17 * axis_text_size, stroke = line_pt / (96 / 25.4 / 2 * 0.75), fill = "white", color = "black",
@@ -1020,11 +1084,11 @@ server <- function(input, output, session) {
       tops <- df
       tops$value <- val_vec
       tops$top <- pmax(val_vec, if (isTRUE(get_input("ShowErrorBar"))) df$err_high else NA,
-                       if (PlotType == "Bar Chart" && !log_axis) 0 else NA, na.rm = TRUE)
+                       if (PlotType == "Bar Chart" && !log_axis) 0 else NA, df$whisker_high, na.rm = TRUE)
       tops$top[is.na(val_vec)] <- NA
       if (!is.null(points) && nrow(points) > 0) {
-        highest <- tapply(points$value, paste(points$Sample, points$Gene), max, na.rm = TRUE)
-        tops$top <- pmax(tops$top, highest[paste(tops$Sample, tops$Gene)], na.rm = TRUE)
+        highest <- tapply(points$value, paste(points$Sample, points$Gene, sep = "\r"), max, na.rm = TRUE)
+        tops$top <- pmax(tops$top, highest[paste(tops$Sample, tops$Gene, sep = "\r")], na.rm = TRUE)
       }
       if (identical(get_input("signif_style"), "brackets")) {
         brackets <- significance_brackets(tops, stats_df, faceted = faceted, log_axis = log_axis, label_height = label_height,
@@ -1134,19 +1198,57 @@ server <- function(input, output, session) {
       )
       validate(need(nrow(d$plot_df) > 0, "No data selected: choose at least one sample and one gene."))
       d$stats <- if (isTRUE(setting("show_significance"))) safely(limma()) else NULL
-      d$points <- if (isTRUE(setting("show_points"))) {
-        selected_samples <- setting("SamplePicker")
-        selected_genes <- setting("GenePicker")
-        replicate_points(if (kind == "absolute") info$units_abs else info$units_rel, data_pick) %>%
+      selected_samples <- setting("SamplePicker")
+      selected_genes <- setting("GenePicker")
+      units <- if (kind == "absolute") info$units_abs else info$units_rel
+      # ddCq: no points and no box for the calibrator, which has no error bar either
+      baseline <- if (kind == "relative") info$calibrator
+      # a box plot needs the replicates also with "Replicates" switched off (values without a box, outliers)
+      box_plot <- identical(setting("PlotType"), "Box Plot")
+      d$points <- if (isTRUE(setting("show_points")) || box_plot) {
+        replicate_points(units, data_pick, baseline = baseline) %>%
+          filter(Sample %in% selected_samples, Gene %in% selected_genes)
+      }
+      d$box <- if (box_plot) {
+        box_summary(units, data_pick, baseline = baseline) %>%
           filter(Sample %in% selected_samples, Gene %in% selected_genes)
       }
       d
+    })
+  }
+  ## notice if the plot type "Box Plot" finds values with fewer than box_min_n replicates, which get no box
+  notify_small_boxes <- function(prepared, sfx) {
+    key <- paste0("small_boxes", sfx)
+    observe({
+      if (!identical(input[[paste0("PlotType", sfx)]], "Box Plot")) {
+        last_sent_choices[[key]] <<- NULL      # the notice is shown again when the box plot is chosen again
+        return()
+      }
+      d <- safely(prepared())
+      req(d, !is.null(d$box))
+      few <- paste(d$box$Sample, d$box$Gene, sep = " / ")[is.na(d$box$q1)]
+      send_if_changed(key, few, function() {
+        if (length(few) > 0) {
+          notify(
+            tagList(
+              tags$b(paste0("Box Plot: fewer than ", box_min_n, " replicates for ", length(few), " of ", nrow(d$box),
+                            " sample/gene combination(s).")),
+              tags$br(), "A box is drawn from ", box_min_n, " replicates. These values are shown as mean with their replicates."
+            ),
+            type = "warning", duration = 15
+          )
+        }
+      })
     })
   }
   prepared_dCq_data      <- prepared_plot(resultDdct, "absolute", "absolute", "", calLimma, function() input$Refs)
   prepared_ddCq_data     <- prepared_plot(resultDdct, "relative", "relative", "DDCt", calLimma, function() input$Refs)
   prepared_MultiAbs_data <- prepared_plot(resultDdctMulti, "multiAbsolute", "absolute", "Multi", calLimmaMulti, function() input$RefsM)
   prepared_MultiRel_data <- prepared_plot(resultDdctMulti, "multiRelative", "relative", "DDCtMulti", calLimmaMulti, function() input$RefsM)
+  notify_small_boxes(prepared_dCq_data, "")
+  notify_small_boxes(prepared_ddCq_data, "DDCt")
+  notify_small_boxes(prepared_MultiAbs_data, "Multi")
+  notify_small_boxes(prepared_MultiRel_data, "DDCtMulti")
 
   # size of a result plot in inches: the size set for its export (type_suffix = suffix of the export inputs), kept
   # within what a figure can be (a width typed in millimetres would otherwise be drawn as 85 inches)
@@ -1160,7 +1262,7 @@ server <- function(input, output, session) {
       d <- prepared()
       size <- figure_size(type_suffix)
       render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = input_type, points = d$points,
-                       plot_width = size[1], plot_height = size[2])
+                       box = d$box, plot_width = size[1], plot_height = size[2])
     })
   }
   output$dcqPlot           <- result_plot(prepared_dCq_data, "dCq", "dCq")
@@ -1269,7 +1371,7 @@ server <- function(input, output, session) {
   
   # the views of the inter-plate calibration say why they are empty
   need_calibration <- function() {
-    validate(need(isTRUE(input$Id027), "Inter-plate calibration is switched off. Switch on 'Use Calibration' in the sidebar to see this view."))
+    validate(need(isTRUE(input$Id027), "Inter-plate calibration is switched off. Switch on 'Use Inter-Plate Calibration' in the sidebar to see this view."))
     validate(need(nzchar(or_default(input$IPC, "")), "Choose the inter-plate calibrator under 'Select IPC Sample' in the sidebar."))
   }
 
@@ -1344,7 +1446,7 @@ server <- function(input, output, session) {
       # single points (replicates); hovering highlights all points of the same plate
       geom_jitter_interactive(width = 0.15, size = 2, alpha = 0.8,
                   aes(tooltip = paste0("<b>", Status, "</b><br>Plate: ", PlateNumber, "<br>Well: ", Well,
-                                       "<br>Cq: ", round(Ct, 2), "<br>Gene: ", Gene),
+                                       "<br>Cq: ", round(Ct, 2), "<br>Gene: ", html_text(Gene)),
                       data_id = paste("Plate", PlateNumber))) +
       
       # scales = "free_y" gives every gene its own y axis
@@ -1893,6 +1995,9 @@ server <- function(input, output, session) {
     setting <- function(id) input[[paste0(id, sfx)]]
     shown <- or_default(setting("PlotData"), if (q == "dCq") "RQ" else "Fold Change")
     shown <- if (identical(shown, "ddCt")) "ddCq" else shown
+    if (identical(setting("PlotType"), "Box Plot")) {
+      shown <- paste0(shown, "; box plot of the ", q, " values (median, quartiles, whiskers to the most extreme replicate within 1.5 x IQR) for samples with at least ", box_min_n, " replicates, mean for the others")
+    }
     if (!isTRUE(setting("ShowErrorBar"))) return(paste0(shown, "; no error bars"))
     error <- if (identical(setting("error_type"), "sem")) "SEM" else "SD"
     ratio <- shown %in% c("RQ", "Fold Change")
@@ -1911,11 +2016,11 @@ server <- function(input, output, session) {
   }
   # the plot as in the download: in the figure size set for the export (attribute "size", inches)
   export_plot <- function(prepared, input_type) {
-    d <- safely(prepared())
+    d <- tryCatch(prepared(), error = function(e) NULL)   # a tab without selection is left out of report and ZIP
     if (is.null(d)) return(NULL)
     size <- figure_size(input_type)   # here input_type is the suffix of the export inputs
     p <- safely(render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = input_type,
-                                 export_mode = TRUE, points = d$points, plot_width = size[1], plot_height = size[2]))
+                                 export_mode = TRUE, points = d$points, box = d$box, plot_width = size[1], plot_height = size[2]))
     if (!is.null(p)) attr(p, "size") <- size
     p
   }
@@ -2114,15 +2219,18 @@ server <- function(input, output, session) {
   save_result_plot <- function(file, d, type_suffix, fmt) {
     size <- figure_size(type_suffix)
     p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = type_suffix, export_mode = TRUE,
-                          points = d$points, plot_width = size[1], plot_height = size[2])
+                          points = d$points, box = d$box, plot_width = size[1], plot_height = size[2])
     # pdf: the pdf device writes the text as text in Helvetica, which journals ask for, but knows no characters
     # beyond Latin-1; names with such characters (a deletion mutant written with a Greek delta) are written by the
     # cairo device, which embeds the font
     titles <- lapply(c("title", "x", "y", "fill", "colour"), function(name) p$labels[[name]])
     names_and_titles <- c(as.character(p$data$Sample), as.character(p$data$Gene), unlist(Filter(is.character, titles)))
     device <- if (fmt == "pdf" && beyond_latin1(names_and_titles) && isTRUE(capabilities("cairo"))) grDevices::cairo_pdf else fmt
-    ggsave(filename = file, plot = p, device = device, units = "in", width = size[1], height = size[2],
-           dpi = 100 * export_number(paste0("plot_res_", type_suffix), 3))
+    # resolution as in the sidebar (1-12 x 100 dpi, also if the browser sent more), and at most 50 million pixels:
+    # a 30 x 30 in figure at 1200 dpi would need several GB of memory on the shared server
+    dpi <- 100 * min(max(export_number(paste0("plot_res_", type_suffix), 3), 1), 12)
+    dpi <- min(dpi, floor(sqrt(5e7 / (size[1] * size[2]))))
+    ggsave(filename = file, plot = p, device = device, units = "in", width = size[1], height = size[2], dpi = dpi)
   }
   # file names of the downloads: qRAT_plot_<dCq|ddCq>[_multi_plate]_<date>
   plot_file_name <- function(type_suffix) {
@@ -2188,7 +2296,7 @@ server <- function(input, output, session) {
     tables <- c(utils::modifyList(info$tables, info$csv %||% list()), extra())
     for (title in names(tables)) utils::write.csv(tables[[title]], file.path(dir, paste0("table_", file_name(title), ".csv")), row.names = FALSE)
     for (name in names(plots)) {
-      d <- safely(plots[[name]]$data())
+      d <- tryCatch(plots[[name]]$data(), error = function(e) NULL)   # a tab without selection is left out
       if (is.null(d)) next
       for (fmt in c("pdf", "png")) safely(save_result_plot(file.path(dir, paste0("plot_", name, ".", fmt)), d, plots[[name]]$suffix, fmt))
       utils::write.csv(plot_values(d), file.path(dir, paste0("plot_", name, "_data.csv")), row.names = FALSE)

@@ -180,28 +180,28 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       layout_column_wrap(
         width = 1/2,
         qrat_select(paste0("PlotData", sfx), "Data Type", choices = data_choices),
-        qrat_select(paste0("PlotType", sfx), "Plot Type", choices = c("Bar Chart", "Dot Plot"))
+        qrat_select(paste0("PlotType", sfx), with_tip("Plot Type", "Bar Chart and Dot Plot show the mean. Box Plot shows the distribution of the replicates: centre line = median, box = first to third quartile, whiskers = most extreme replicate within 1.5 x the interquartile range, points beyond the whiskers = outliers; calculated from the dCq or ddCq values. A box needs at least 5 replicates of a sample and gene: with fewer, the mean (a line), its error bar (if Error Bars is on) and the replicates are shown instead. Meant for 5 or more biological replicates per group (Group Biological Replicates)."), choices = c("Bar Chart", "Dot Plot", "Box Plot"))
       ),
       layout_column_wrap(
         width = 1/2,
-        qrat_select(paste0("scale", sfx), with_tip("Y-Axis", "Linear or logarithmic axis. Fold changes and relative quantities are ratios, so a log axis shows up- and down-regulation symmetrically. It has no zero: the bars start at the lower end of the axis and the error bars are those of the dCq or ddCq value. dCq and ddCq are log2 values already and are always shown on a linear axis."), choices = c("linear" = "normal", "log10", "log2"), selected = scale_default),
-        qrat_select(paste0("error_type", sfx), with_tip("Error Type", "SD: spread of the replicates. SEM: uncertainty of the mean. Both include the reference gene. With grouped samples they describe the biological replicates, otherwise the technical replicates."), choices = c("SD" = "sd", "SEM" = "sem"))
+        qrat_select(paste0("scale", sfx), with_tip("Y-Axis", "Linear or logarithmic axis. Fold changes and relative quantities are ratios, so a log axis shows up- and down-regulation symmetrically. It has no zero: in a bar chart the bars start at the lower end of the axis, and the error bars are those of the dCq or ddCq value. dCq, -dCq and ddCq are log2 values already and are always shown on a linear axis."), choices = c("linear" = "normal", "log10", "log2"), selected = scale_default),
+        qrat_select(paste0("error_type", sfx), with_tip("Error Type", "SD: spread of the replicates. SEM: uncertainty of the mean. Both include the reference gene. With grouped samples they describe the biological replicates, otherwise the technical replicates. In a Box Plot only for the values drawn as a mean."), choices = c("SD" = "sd", "SEM" = "sem"))
       ),
       # one switch per line: side by side their labels wrap in the narrow sidebar (.switch-list in the styles)
       div(
         class = "switch-list",
         # error bars and single values are on from the start: journals ask for both in a bar chart
-        input_switch(paste0("ShowErrorBar", sfx), "Error Bars", TRUE),
-        input_switch(paste0("asym_error", sfx), with_tip("Asymmetric Error", "For relative quantity and fold change: error bars from the error of the dCq or ddCq value, carried over to the linear scale. The upper bar is then longer than the lower one. On a logarithmic axis the error bars are always drawn this way."), FALSE),
-        input_switch(paste0("show_points", sfx), with_tip("Replicates", "Shows the single replicates as points (biological replicates if samples are grouped). On a linear axis the bar is their geometric mean."), TRUE),
-        input_switch(paste0("show_ref_line", sfx), with_tip("Ref. Line", "Dashed line at 1 for fold change and relative quantity, at 0 for dCq and ddCq. In the tab Relative ddCq this is the level of the calibrator, in the tab Relative dCq the level of the reference gene(s). The axis is extended to the line if necessary."), FALSE),
+        input_switch(paste0("ShowErrorBar", sfx), with_tip("Error Bars", "Mean plus/minus SD or SEM (see Error Type); values with fewer than 2 replicates have none. In a Box Plot only for the values drawn as a mean (fewer than 5 replicates); boxes have no error bars."), TRUE),
+        input_switch(paste0("asym_error", sfx), with_tip("Asymmetric Error", "For relative quantity and fold change: error bars from the error of the dCq or ddCq value, carried over to the linear scale. The upper bar is then longer than the lower one. On a logarithmic axis the error bars are always drawn this way. In a Box Plot only for the values drawn as a mean."), FALSE),
+        input_switch(paste0("show_points", sfx), with_tip("Replicates", "Shows the single replicates as points (biological replicates if samples are grouped). For relative quantity and fold change the bar is the geometric mean of the points (the mean of their dCq or ddCq values), so on a linear axis it can lie below their arithmetic mean. The calibrator of the tab Relative ddCq is the baseline and has neither points nor an error bar. In a Box Plot with this switch off, only the outliers and the replicates of values without a box are drawn."), TRUE),
+        input_switch(paste0("show_ref_line", sfx), with_tip("Ref. Line", "Dashed line at 1 for fold change and relative quantity, at 0 for dCq, -dCq and ddCq. In the tab Relative ddCq this is the level of the calibrator, in the tab Relative dCq the point where target and reference gene(s) have the same Cq (dCq 0, RQ 1). The axis is extended to the line if necessary."), FALSE),
         input_switch(paste0("facet_by_gene", sfx), "Facet by Gene", FALSE),
         input_switch(paste0("show_significance", sfx), with_tip("Significance (*)", "Labels from the Statistics tab (adjusted p-value): ns > 0.05, * <= 0.05, ** <= 0.01, *** <= 0.001, **** <= 0.0001. Set the comparison there; it follows the calibrator until another comparison reference is chosen."), FALSE)
       ),
       conditionalPanel(
         paste0("input.show_significance", sfx),
         qrat_select(paste0("signif_style", sfx),
-                    with_tip("Significance Shown As", "Stars: above the bar of the sample that was compared. Brackets: a line between the two samples compared, per gene; comparisons that are not significant are not drawn. With many genes, brackets are easier to read with Facet by Gene."),
+                    with_tip("Significance Shown As", "Stars: above the bar, dot or box of the sample that was compared. Brackets: a line between the two samples compared, per gene; comparisons that are not significant are not drawn. With many genes, brackets are easier to read with Facet by Gene."),
                     choices = c("Stars above the bars" = "stars", "Brackets between samples" = "brackets"))
       )
     ),
@@ -227,7 +227,7 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       layout_column_wrap(
         width = 1/2,
         textInput(paste0("legendTitle", sfx), "Legend Title", placeholder = "none"),
-        qrat_select(paste0("legendPosition", sfx), "Position", choices = c("right", "none"))
+        qrat_select(paste0("legendPosition", sfx), "Legend Position", choices = c("Right" = "right", "None" = "none"))
       ),
       orderInput(paste0("x_order", sfx), with_tip("Sample Ordering", "Drag and drop to reorder."), items = NULL, width = "100%"),
       orderInput(paste0("gene_order", sfx), with_tip("Gene Ordering", "Drag and drop to reorder. The gene order sets the bars within a sample, the legend and the panels of Facet by Gene."), items = NULL, width = "100%")
@@ -239,13 +239,13 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
                   selected = "1.5 columns (120 x 85 mm)"),
       layout_column_wrap(
         width = 1/2,
-        numericInput(paste0("plot_w_", exp), "Width (in)", value = default_figure[1], step = 0.1),
-        numericInput(paste0("plot_h_", exp), "Height (in)", value = default_figure[2], step = 0.1)
+        numericInput(paste0("plot_w_", exp), with_tip("Width (in)", "In inches (1 in = 25.4 mm). Choose a Figure Size above for the journal widths in mm."), value = default_figure[1], min = 1, max = 30, step = 0.1),
+        numericInput(paste0("plot_h_", exp), "Height (in)", value = default_figure[2], min = 1, max = 30, step = 0.1)
       ),
       layout_column_wrap(
         width = 1/2,
         qrat_select(paste0("plot_format_", exp), "Format", choices = format_choices),
-        numericInput(paste0("plot_res_", exp), with_tip("Resolution", "For png: 3 = 300 dpi, 6 = 600 dpi. pdf and svg are vector formats and always sharp."), value = 3, min = 1, max = 12)
+        numericInput(paste0("plot_res_", exp), with_tip("Resolution (x 100 dpi)", "For png: 3 = 300 dpi, 6 = 600 dpi. pdf and svg are vector formats and always sharp."), value = 3, min = 1, max = 12)
       ),
       downloadButton(download_id, "Download Plot", class = "btn-primary w-100"),
       tooltip(downloadButton(paste0(download_id, "_data"), "Plot Data (.csv)", class = "btn-outline-primary btn-sm w-100 mt-2"),
@@ -269,7 +269,7 @@ workflow_ids <- list(
     open_filter = "open_manual_filter", filter_status = "manual_filter_status",
     candidates = "ref_candidates", run_val = "run_val_btn", apply_ref = "apply_best_ref",
     finder_title = "Stability Analysis",
-    finder_help = "Once validated, you can apply the best genes to your analysis.",
+    finder_help = "After Run Validation: sets the two top-ranked genes as Reference Gene(s) of the tabs Relative dCq and Relative ddCq.",
     refs = "Refs", group = "groupSamples", open_group = "open_grouping_modal",
     open_eff = "open_efficiency", eff_status = "efficiency_status", method = "ref_method",
     report = "download_report", bundle = "download_all", save_settings = "save_settings", load_settings = "load_settings",
@@ -289,7 +289,7 @@ workflow_ids <- list(
     open_filter = "open_manual_filter_MP", filter_status = "manual_filter_status_MP",
     candidates = "ref_candidates_multi", run_val = "run_val_btn_multi", apply_ref = "apply_best_ref_multi",
     finder_title = "Stability Analysis (Multi-Plate)",
-    finder_help = "Apply the most stable genes to your Multi-Plate analysis.",
+    finder_help = "After Run Validation: sets the two top-ranked genes as Reference Gene(s) of the tabs Relative dCq and Relative ddCq.",
     refs = "RefsM", group = "groupSamplesMulti", open_group = "open_grouping_modalMulti",
     open_eff = "open_efficiencyMulti", eff_status = "efficiency_statusMulti", method = "ref_method_multi",
     report = "download_reportMulti", bundle = "download_allMulti", save_settings = "save_settingsMulti", load_settings = "load_settingsMulti",
@@ -379,11 +379,11 @@ workflow_sidebar <- function(w) {
       sidebar_section(with_tip("Quality Filter", "One filter: every rule can be switched off, and wells excluded by hand are always removed in addition."),
         input_switch(w$use_cq, with_tip(tags$b("Cq range"), "Cq values outside this range are not used. Values above 40 always count as not detected, also when this rule is switched off."), TRUE),
         when(w$use_cq, "true",
-          sliderInput(w$max_ct, NULL, min = 0, max = 40, value = c(5, 35))
+          tagAppendAttributes(sliderInput(w$max_ct, NULL, min = 0, max = 40, value = c(5, 35)), `aria-label` = "Cq range")
         ),
         input_switch(w$use_sd, with_tip(tags$b("Replicate variability (SD)"), "Highest SD of the technical replicates. Above it, the replicate furthest from the mean is removed; the last two are kept and marked in the Replicate Overview."), TRUE),
         when(w$use_sd, "true",
-          sliderInput(w$rep_dev, NULL, min = 0, max = 2, value = 0.3, step = 0.01)
+          tagAppendAttributes(sliderInput(w$rep_dev, NULL, min = 0, max = 2, value = 0.3, step = 0.01), `aria-label` = "Highest replicate SD")
         ),
         qrat_select(w$min_reps,
                     with_tip("Minimum valid replicates", "A sample/gene with fewer valid wells gets no value: if two of three replicates show no amplification, the gene is at the detection limit and the remaining well overestimates its expression. Never more than the wells measured, so designs with one well per sample are not affected. Choose 1 to keep single values."),
@@ -397,7 +397,7 @@ workflow_sidebar <- function(w) {
     # --- Inter-Plate Calibration (multiple plates only) ---
     if (w$multi) on_tab("Inter-Plate Calibration",
       sidebar_section("Calibration Calculation",
-        input_switch("Id027", "Use Calibration"),
+        input_switch("Id027", "Use Inter-Plate Calibration"),
         qrat_select("IPC", with_tip("Select IPC Sample", "The inter-plate calibrator: the sample that is present on all plates."), choices = c("Select..." = ""))
       ),
       sidebar_section("Calibration Check",
@@ -444,9 +444,9 @@ workflow_sidebar <- function(w) {
                     with_tip("Test", "All tests use the dCq values of the replicates. limma: moderated t-test that shares the variance estimate across the target genes (default, as in the qRAT publication). Welch t-test: classical test per gene, no assumption of equal variances. Wilcoxon: rank test without the assumption of normally distributed values; with 3 replicates per sample its smallest possible p-value is 0.1."),
                     choices = c("limma (moderated t-test)" = "limma", "Welch t-test" = "welch", "Wilcoxon rank-sum test" = "wilcoxon")),
         input_switch(w$matched,
-                      with_tip("Matched samples (paired test)", "For designs in which the biological replicates of the samples compared belong together, e.g. the same patient, culture or litter before and after treatment. Needs grouped samples. Replicate 1 of one group is paired with replicate 1 of the other, in the alphabetical order of the original sample names; the pairs are listed above the results."),
+                      with_tip("Matched samples (paired test)", "For designs in which the biological replicates of the samples compared belong together, e.g. the same patient, culture or litter before and after treatment. Needs grouped samples (Group Biological Replicates, sidebar of the tab Relative dCq). Replicate 1 of one group is paired with replicate 1 of the other, in the alphabetical order of the original sample names; the pairs are listed above the results."),
                       FALSE),
-        qrat_select(w$adjust, "P-Value Adjustment", choices = c("BH", "Holm", "Bonferroni")),
+        qrat_select(w$adjust, with_tip("P-Value Adjustment", "Correction for testing several target genes. It runs over the target genes of one comparison: every comparison is adjusted on its own, and with a single target gene the adjusted p-value equals the raw one."), choices = c("Benjamini-Hochberg (FDR)" = "BH", "Holm" = "Holm", "Bonferroni" = "Bonferroni")),
         br(),
         radioButtons(w$comp_type, "Comparison Type", choices = c("Single Comparison", "Multiple paired Comparisons")),
         hr(),
@@ -760,7 +760,8 @@ ui <- page_navbar(
                 actionButton("link_to_tab_multi", "Multi Plate Workflow", class = "btn btn-outline-primary btn-lg px-5")
             ),
             p(class = "text-muted mt-3 mb-0", "One plate, or several plates of the same experiment. New here? ",
-              actionLink("try_example", "Try qRAT with example data"), ".")
+              # no space between the link and the full stop
+              local({ link <- actionLink("try_example", "Try qRAT with example data"); link$.noWS <- c("inside", "after"); link }), ".")
         ),
         
         # Citation Section

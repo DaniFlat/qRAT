@@ -124,6 +124,10 @@ test_that("asymmetric error bars and replicate points follow the dCq values", {
   # the bar (2^-dCq) is the geometric mean of the replicate values
   rq <- replicate_points(units, "RQ")
   expect_equal(exp(tapply(log(rq$value), rq$Sample, mean)), c(A = 2^-1, B = 2^-3), ignore_attr = TRUE)
+  # ddCq: the calibrator is the baseline and gets no points
+  expect_equal(replicate_points(units, "Fold Change", baseline = "A")$Sample, c("B", "B"))
+  expect_equal(replicate_points(units, "ddCt", baseline = "A")$value, c(2.8, 3.2))
+  expect_equal(nrow(replicate_points(units, "ddCt", baseline = NULL)), 4)
 })
 
 test_that("small relative quantities and fold changes are not shown as 0", {

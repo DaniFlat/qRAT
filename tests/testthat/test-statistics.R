@@ -68,3 +68,48 @@ test_that("paired comparisons are labelled with the original sample names", {
     expect_equal(unique(calLimmaMulti()$Label), "M T1 vs M C")
   }))
 })
+
+test_that("sample names that differ only in blanks or special characters give no statistics instead of pooled groups", {
+  u <- data.frame(Sample = rep(c("Ctrl 1", "Ctrl-1", "Trt"), each = 3), Gene = "T", unit = as.character(1:9),
+                  dCq = c(7, 7.1, 6.9, 5, 5.1, 4.9, 5, 5.2, 4.8), stringsAsFactors = FALSE)
+  for (test in c("limma", "welch")) {
+    res <- calHTqPCR(u, "Trt", 1, "BH", "biological", test = test)
+    expect_null(res$result)
+    expect_match(res$note, "'Ctrl 1', 'Ctrl-1'", fixed = TRUE)
+  }
+  u$Sample[u$Sample == "Ctrl-1"] <- "Ctrl 2"
+  res <- calHTqPCR(u, "Trt", 1, "BH", "biological")
+  expect_null(res$note)
+  expect_length(res$result, 2)
+})
+
+test_that("matched samples are paired alphabetically, also if a gene lacks a replicate, in limma and the classical tests", {
+  bio <- data.frame(
+    Sample = rep(c("Control", "Treated"), each = 9), BioSample = rep(paste0("Animal", 1:6), each = 3),
+    Gene = rep(c("T1", "T2", "Ref1"), 6),
+    Ct = c(25.1, 24, 18.1,  NA, 24.3, 18.2,  24.8, 24.1, 18.0,  23.2, 22.0, 18.3,  23.3, 22.1, 18.1,  22.8, 21.9, 18.2),
+    stringsAsFactors = FALSE)
+  q <- quantify(bio, "Ref1")
+  welch <- calHTqPCR(q$units, "Control", 1, "BH", "biological", test = "welch", paired = TRUE)
+  pairs <- welch$pairs
+  expect_equal(pairs$pair[match(paste0("Animal", 1:6), pairs$unit)], c(1, 2, 3, 1, 2, 3))
+  x <- q$units[q$units$Gene == "T1", ]
+  d <- x$dCq[match(c("Animal4", "Animal6"), x$unit)] - x$dCq[match(c("Animal1", "Animal3"), x$unit)]
+  t1 <- welch$result[[1]][welch$result[[1]]$genes == "T1", ]
+  expect_equal(t1$p.value, t.test(d)$p.value)
+  # limma uses the same pairs: the result does not depend on the order of the rows
+  limma1 <- calHTqPCR(q$units, "Control", 1, "BH", "biological", test = "limma", paired = TRUE)$result[[1]]
+  sorted <- q$units[order(q$units$Sample, q$units$unit), ]
+  limma2 <- calHTqPCR(sorted, "Control", 1, "BH", "biological", test = "limma", paired = TRUE)$result[[1]]
+  expect_equal(limma1$p.value[match(c("T1", "T2"), limma1$genes)], limma2$p.value[match(c("T1", "T2"), limma2$genes)])
+})
+
+test_that("geNorm shows the own M of every gene in the set from which it was excluded", {
+  cq <- cbind(A = c(20.0, 20.5, 21.0, 20.2, 20.8, 21.3), B = c(22.1, 22.4, 23.2, 22.3, 22.7, 23.5),
+              C = c(25.0, 25.9, 25.8, 25.6, 26.5, 26.4), D = c(18.2, 18.4, 19.1, 19.3, 19.8, 20.4))
+  own <- function(g, set) mean(sapply(setdiff(set, g), function(h) sd(cq[, g] - cq[, h])))
+  res <- run_genorm_logic(cq)
+  expect_equal(res$M[res$Gene == "D"], own("D", c("A", "B", "C", "D")))
+  expect_equal(res$M[res$Gene == "C"], own("C", c("A", "B", "C")))
+  expect_equal(res$M[res$Gene %in% c("A", "B")], rep(sd(cq[, "A"] - cq[, "B"]), 2))
+})

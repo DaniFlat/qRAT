@@ -5,8 +5,9 @@
 # unit of every result: the dCq value of one replicate
 #   biological replicates (samples grouped): mean Cq of the target - mean Cq of the reference gene(s),
 #       both of the same biological sample
-#   technical replicates only: replicate j of the target with replicate j of the reference (order of the
-#       valid wells), shifted so that the mean is the dCq of the sample (mean target - mean reference)
+#   technical replicates only: the target replicates, their deviations from the mean stretched by the
+#       uncertainty of the reference (replicate_deviation()), around the dCq of the sample (mean target -
+#       mean reference); independent of the order of the wells
 #   several reference genes: reference level = mean of their Cq values (= geometric mean of the quantities);
 #       without a valid value for one of the reference genes there is no dCq
 
@@ -22,18 +23,24 @@ valid_cq <- function(data, na.value = 40) {
 ## standard deviation that is NA for fewer than two values
 sd_or_na <- function(x) if (length(x) >= 2) stats::sd(x) else NA_real_
 
-## deviations of the reference gene to combine with k target replicates (technical replicates)
-##   r: the m valid Cq values of one reference gene in a sample
-## replicate j of the target gets reference value j (m < k: used again, m > k: only the first k), scaled so
-## that the k dCq values imply the variance SD_ref^2 / m of the mean; a single reference value gives 0
-paired_deviation <- function(r, k) {
-  m <- length(r)
-  if (k < 2 || m < 2) return(rep(0, k))
-  idx <- (seq_len(k) - 1) %% m + 1
-  used <- tabulate(idx, nbins = m)
-  spread <- k - sum(used^2) / k                 # (k - 1) x expected variance of the sequence, in units of SD_ref^2
-  scale <- sqrt((k / m) * (k - 1) / spread)
-  scale * (r[idx] - mean(r[idx]))
+## deviations of the k dCq values of technical replicates from their mean
+##   t:           the k valid Cq values of the target gene in a sample
+##   ref_var_sem: variance of the mean reference level (SEM_reference^2; NA if a reference gene has one value)
+## The target deviations are stretched so that the k values carry the uncertainty of target and reference:
+## var(dCq) / k = SD_target^2 / k + SEM_reference^2, i.e. SD of the values = sqrt(SD_target^2 + SD_reference^2)
+## with as many reference as target wells. The values therefore do not depend on the order of the wells (no
+## pairing of target well j with reference well j). Target values without spread: an evenly spaced pattern.
+## A single reference value adds nothing (its uncertainty is unknown).
+replicate_deviation <- function(t, ref_var_sem) {
+  k <- length(t)
+  dev <- t - mean(t)
+  if (k < 2) return(dev)
+  target_var <- stats::var(t)
+  total <- target_var + if (is.na(ref_var_sem)) 0 else k * ref_var_sem
+  if (target_var > 0) return(dev * sqrt(total / target_var))
+  if (total == 0) return(dev)
+  pattern <- seq_len(k) - (k + 1) / 2
+  pattern * sqrt(total / stats::var(pattern))
 }
 
 
@@ -92,10 +99,9 @@ quantify <- function(data, refs, na.value = 40) {
         k <- length(t)
         if (k == 0) next
         centre <- mean(t) - ref_level
-        # replicate j of the target with replicate j of every reference gene (see paired_deviation())
-        ref_dev <- Reduce(`+`, lapply(ref_values, paired_deviation, k = k)) / k_ref
+        # spread of target and reference in k values, independent of the order of the wells (see replicate_deviation())
         units[[length(units) + 1]] <- data.frame(Sample = s, Gene = g, unit = as.character(seq_len(k)),
-                                                 dCq = centre + (t - mean(t)) - ref_dev, stringsAsFactors = FALSE)
+                                                 dCq = centre + replicate_deviation(t, ref_var_sem), stringsAsFactors = FALSE)
         summary[[length(summary) + 1]] <- data.frame(
           Sample = s, Gene = g, dCt = centre,
           dCt.sd = sqrt(sd_or_na(t)^2 + ref_var_sd), dCt.sem = sqrt(sd_or_na(t)^2 / k + ref_var_sem),
@@ -178,10 +184,40 @@ ddct_tables <- function(ddct.raw, mock, refs, counts_data, na.value = 40) {
 ## values of the single replicates for the points in a result plot
 ##   units:     units_abs or units_rel from ddct_tables() (q = dCq or ddCq of every replicate)
 ##   data_pick: "RQ" | "dCq" | "-dCq" | "Fold Change" | "ddCt"
+##   baseline:  calibrator of a ddCq plot or NULL; it is the baseline (ddCq 0, fold change 1, no error) and is
+##              drawn without spread: no error bar and no points
 ## on the linear scale (RQ, fold change) the bar is 2^-mean(q), i.e. the geometric mean of the points
-replicate_points <- function(units, data_pick) {
+replicate_points <- function(units, data_pick, baseline = NULL) {
   value <- if (data_pick %in% c("RQ", "Fold Change")) 2^-units$q else if (data_pick == "-dCq") -units$q else units$q
-  data.frame(Sample = units$Sample, Gene = units$Gene, value = value, stringsAsFactors = FALSE)
+  points <- data.frame(Sample = units$Sample, Gene = units$Gene, value = value, stringsAsFactors = FALSE)
+  points[!points$Sample %in% baseline, , drop = FALSE]
+}
+
+## box of the replicates of every sample and gene for the plot type "Box Plot"
+##   units, data_pick, baseline: as for replicate_points()
+##   min_n: number of replicates from which a box is drawn; a box of fewer values says nothing about a distribution
+## quartiles and whiskers are those of the dCq or ddCq values, carried over to the scale that is shown, so a box
+## means the same on every scale: centre line = median, box = first to third quartile, whiskers = most extreme
+## replicate within 1.5 x the interquartile range of the box (Tukey); replicates beyond the whiskers are outliers
+## returns one row per sample and gene: Sample, Gene, n and - where n >= min_n, NA otherwise - whisker_low, q1,
+## median, q3, whisker_high
+box_summary <- function(units, data_pick, baseline = NULL, min_n = box_min_n) {
+  units <- units[!units$Sample %in% baseline & !is.na(units$q), , drop = FALSE]
+  shown <- function(q) if (data_pick %in% c("RQ", "Fold Change")) 2^-q else if (data_pick == "-dCq") -q else q
+  key <- paste(units$Sample, units$Gene, sep = "\r")
+  first <- !duplicated(key)
+  none <- rep(NA_real_, sum(first))
+  out <- data.frame(Sample = units$Sample[first], Gene = units$Gene[first], n = as.integer(table(key)[key[first]]),
+                    whisker_low = none, q1 = none, median = none, q3 = none, whisker_high = none, stringsAsFactors = FALSE)
+  for (i in which(out$n >= min_n)) {
+    q <- units$q[key == key[first][i]]
+    quartiles <- stats::quantile(q, c(0.25, 0.5, 0.75), names = FALSE)
+    reach <- 1.5 * (quartiles[3] - quartiles[1])
+    inside <- q[q >= quartiles[1] - reach & q <= quartiles[3] + reach]
+    # the scale shown can run against the dCq scale (RQ, fold change, -dCq): the order is that of the values shown
+    out[i, c("whisker_low", "q1", "median", "q3", "whisker_high")] <- sort(shown(c(min(inside), quartiles, max(inside))))
+  }
+  out
 }
 
 
@@ -202,7 +238,7 @@ dcq_matrix <- function(units) {
   columns <- unique(column)
   X <- matrix(NA_real_, nrow = length(genes), ncol = length(columns), dimnames = list(genes, NULL))
   X[cbind(match(units$Gene, genes), match(column, columns))] <- units$dCq
-  list(X = X, samples = units$Sample[match(columns, column)])
+  list(X = X, samples = units$Sample[match(columns, column)], unit = units$unit[match(columns, column)])
 }
 
 ## limma for the dCq matrix: linear model per gene, contrasts, empirical Bayes moderation of the variances
@@ -255,6 +291,16 @@ calHTqPCR <- function(units, comp.strings = NULL, comp.type, adjustMethod, basis
     return(results)
   }
 
+  # two sample names that differ only in blanks or special characters ("Ctrl 1", "Ctrl-1") would become one
+  # group of the test: no statistics rather than pooled samples
+  names_used <- unique(as.character(Samples))
+  clash <- names_used[limma_name(names_used) %in% limma_name(names_used)[duplicated(limma_name(names_used))]]
+  if (length(clash) > 0) {
+    results$note <- paste0("No statistics: the sample names ", paste0("'", clash, "'", collapse = ", "),
+                           " differ only in blanks or special characters, so the test cannot keep them apart. Rename one of them in the data file.")
+    return(results)
+  }
+
   treatments <- limma_name(Samples)
   if (length(unique(treatments)) < 2) return(results)     # a comparison needs two samples
   design <- stats::model.matrix(~ 0 + treatments)
@@ -294,7 +340,8 @@ calHTqPCR <- function(units, comp.strings = NULL, comp.type, adjustMethod, basis
   } else {
     if (paired) {
       # the pair as additional factor of the linear model: differences between the pairs do not count as noise
-      pair <- factor(stats::ave(seq_along(Samples), Samples, FUN = seq_along))
+      # the same pairs as listed in the app and used by the classical tests (pair_index())
+      pair <- factor(pair_index(data.frame(Sample = Samples, unit = m$unit, stringsAsFactors = FALSE)))
       if (nlevels(pair) < 2) {
         results$note <- "No statistics: a test for matched samples needs at least two pairs."
         return(results)
@@ -314,12 +361,20 @@ calHTqPCR <- function(units, comp.strings = NULL, comp.type, adjustMethod, basis
 }
 
 ## number of every replicate within its sample (1, 2, ...): with matched samples replicate j of one sample
-## belongs to replicate j of the other (biological replicates: alphabetical order of the original sample names)
+## belongs to replicate j of the other. The replicates are numbered in the alphabetical order of their names
+## (biological replicates: the original sample names), not in the order in which they appear in the data:
+## a gene without value for one replicate would otherwise shift the pairs. "radix" sorts the same on every
+## computer (upper case before lower case).
 ##   units: data.frame with Sample and unit
 pair_index <- function(units) {
   key <- paste(units$Sample, units$unit, sep = "\r")
   first <- !duplicated(key)
-  number <- stats::ave(seq_len(sum(first)), units$Sample[first], FUN = seq_along)
+  sample <- as.character(units$Sample[first]); unit <- as.character(units$unit[first])
+  number <- integer(length(sample))
+  for (s in unique(sample)) {
+    i <- which(sample == s)
+    number[i[order(unit[i], method = "radix")]] <- seq_along(i)
+  }
   number[match(key, key[first])]
 }
 

@@ -194,3 +194,88 @@ test_that("replicate points and asymmetric error bars reach the plot", {
     expect_no_error(ggplot2::ggplot_build(p))
   }))
 })
+
+test_that("ddCq plot: the calibrator has no replicate points, as it has no error bar", {
+  quietly(testServer(server, {
+    setup_single(session)
+    calibrator <- input$Mock
+    other <- setdiff(c("C", "T"), calibrator)
+    for (pick in c("Fold Change", "ddCt")) {
+      session$setInputs(SamplePickerDDCt = c("C", "T"), GenePickerDDCt = c("GOI 1", "GOI 2"), PlotDataDDCt = pick,
+                        show_pointsDDCt = TRUE, ShowErrorBarDDCt = TRUE)
+      d <- prepared_ddCq_data()
+      expect_true(calibrator %in% d$plot_df$Sample, info = pick)                     # its bar stays
+      expect_true(all(d$plot_df[[d$err_col]][d$plot_df$Sample == calibrator] == 0), info = pick)
+      expect_equal(unique(d$points$Sample), other, info = pick)
+      expect_equal(nrow(d$points), sum(d$plot_df$n[d$plot_df$Sample == other]), info = pick)
+      p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "ddCq", export_mode = TRUE, points = d$points)
+      drawn <- ggplot2::ggplot_build(p)$data[[which(vapply(p$layers, function(l) inherits(l$geom, "GeomPoint"), logical(1)))[1]]]
+      expect_true(all(round(drawn$x) == match(other, levels(p$data$Sample))), info = pick)
+      # nor an error bar of length zero (a cap line on the bar); the other sample keeps its error bars
+      bars <- ggplot2::ggplot_build(p)$data[[which(vapply(p$layers, function(l) inherits(l$geom, "GeomErrorbar"), logical(1)))[1]]]
+      of_calibrator <- round(bars$x) == match(calibrator, levels(p$data$Sample))
+      expect_true(all(is.na(bars$ymin[of_calibrator]) & is.na(bars$ymax[of_calibrator])), info = pick)
+      expect_true(all(bars$ymax[!of_calibrator] > bars$ymin[!of_calibrator]), info = pick)
+    }
+    # the dCq plot of the same data shows the replicates of every sample, the calibrator included
+    session$setInputs(SamplePicker = c("C", "T"), GenePicker = c("GOI 1", "GOI 2"), show_points = TRUE)
+    expect_setequal(unique(prepared_dCq_data()$points$Sample), c("C", "T"))
+    # the table of the replicate values is not affected
+    expect_true(calibrator %in% resultDdct()$units_rel$Sample)
+  }))
+})
+
+test_that("a Sample Ordering that is not (yet) updated to new sample names neither breaks the plot nor drops samples", {
+  quietly(testServer(server, {
+    setup_single(session)
+    session$setInputs(SamplePickerDDCt = c("C", "T"), GenePickerDDCt = c("GOI 1", "GOI 2"), PlotTypeDDCt = "Bar Chart")
+    for (order in list("zzz", "T", c("T", "C"))) {
+      session$setInputs(x_orderDDCt = order)
+      d <- prepared_ddCq_data()
+      p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "ddCq", export_mode = TRUE, points = d$points)
+      expect_s3_class(p$data$Sample, "factor")
+      expect_setequal(levels(p$data$Sample), c("C", "T"))
+      expect_false(anyNA(p$data$Sample))
+      expect_silent(ggplot2::ggplot_build(p))
+    }
+    expect_equal(levels(p$data$Sample), c("T", "C"))
+    session$setInputs(x_orderDDCt = "T")
+    d <- prepared_ddCq_data()
+    p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "ddCq", export_mode = TRUE)
+    expect_equal(levels(p$data$Sample), c("T", "C"))     # ordered samples first, the others after them
+  }))
+})
+
+test_that("report and ZIP leave out a plot tab without selection instead of failing", {
+  quietly(testServer(server, {
+    setup_single(session)
+    session$setInputs(SamplePicker = character(0), SamplePickerDDCt = c("C", "T"), GenePickerDDCt = c("GOI 1", "GOI 2"))
+    info <- report_single()
+    expect_null(info$plots[["Relative dCq"]])
+    expect_false(is.null(info$plots[["Relative ddCq"]]))
+    dir <- tempfile(); dir.create(dir)
+    results_bundle(dir, report_single, write_settings_single,
+                   list(dcq = list(data = prepared_dCq_data, suffix = "dCq"), ddcq = list(data = prepared_ddCq_data, suffix = "ddCq")),
+                   function() list())
+    expect_true(file.exists(file.path(dir, "report.html")))
+    expect_false(file.exists(file.path(dir, "plot_dcq.png")))
+    expect_true(file.exists(file.path(dir, "plot_ddcq.png")))
+    # the exported values match the figure: no error bar for the calibrator
+    vals <- plot_values(prepared_ddCq_data())
+    expect_true(all(is.na(vals$error_bar_low[vals$Sample == input$Mock])))
+    expect_true(all(!is.na(vals$error_bar_low[vals$Sample != input$Mock])))
+  }))
+})
+
+test_that("sample and gene names are escaped in the plot tooltips", {
+  quietly(testServer(server, {
+    setup_single(session)
+    session$setInputs(SamplePickerDDCt = c("C", "T"), GenePickerDDCt = c("GOI 1", "GOI 2"))
+    d <- prepared_ddCq_data()
+    d$plot_df$Sample <- as.character(d$plot_df$Sample)
+    d$plot_df$Sample[d$plot_df$Sample == "T"] <- "T<b>&"
+    p <- render_qPCR_plot(d$plot_df, d$stats, d$col_val, d$err_col, d$ylab, input_type = "ddCq", export_mode = TRUE)
+    tips <- p$data$tooltip_text[p$data$Sample == "T<b>&"]
+    expect_true(all(grepl("T&lt;b&gt;&amp;", tips, fixed = TRUE)))
+  }))
+})

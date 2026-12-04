@@ -16,7 +16,7 @@
 * **Reference gene finder** with geNorm, NormFinder and BestKeeper
 * **Statistics** with limma (default), Welch t-test or Wilcoxon test, matched samples, a global test for three or more samples, adjusted p-values
 * **Sample overview** with heatmap and PCA as quality check
-* **Plots** with colour-blind safe palette, SD or SEM, symmetric or asymmetric error bars, single replicates, log axes; export as PDF, SVG or PNG
+* **Plots** as bar chart, dot plot or box plot, with colour-blind safe palette, SD or SEM, symmetric or asymmetric error bars, single replicates, log axes; export as PDF, SVG or PNG
 * **Report** of an analysis as one HTML file (parameters, tables, plots, software versions) and **settings files** to repeat an analysis
 * Reads text, Excel and RDML files or pasted tables with sample, gene/target and Cq/Ct (well optional), e.g. exports from QuantStudio/StepOne and Bio-Rad CFX, also with one column per gene; unknown columns are assigned in a dialog; example data can be loaded with one click
 
@@ -42,7 +42,7 @@ if (!require("BiocManager", quietly = TRUE))
 
 pkgs <- c(
   "shiny", "shinyWidgets", "shinyjqui", "bslib", "bsicons",
-  "ggplot2", "ggiraph", "svglite", "dplyr", "tidyr", "data.table", "DT", "rlang",
+  "ggplot2", "ggiraph", "htmlwidgets", "svglite", "dplyr", "tidyr", "data.table", "DT", "rlang",
   "scales", "RColorBrewer", "viridisLite", "ctrlGene", "jsonlite", "htmltools", "readxl", "xml2", "zip", "pkgload",
   "Biobase", "ddCt", "limma"
 )

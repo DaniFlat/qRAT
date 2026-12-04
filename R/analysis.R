@@ -182,11 +182,20 @@ run_genorm_logic <- function(ct_matrix) {
   # the pair is taken from the column names so that gene names containing "-" are no problem
   singles <- as.character(res$Genes[-nrow(res)])
   pair <- setdiff(colnames(ct_matrix), singles)
-  m_pair <- res$Avg.M[nrow(res)]
-  m_singles <- rev(res$Avg.M[-nrow(res)])
+  # M shown for every gene is its own M (Vandesompele et al. 2002: mean standard deviation of its log2 ratios
+  # with the other genes) in the set from which it was excluded; ctrlGene's Avg.M is the mean M of that whole
+  # set and is lower. The two genes left share the M of their pair.
+  own_m <- function(gene, set) mean(vapply(setdiff(set, gene), function(h) stats::sd(ct_matrix[, gene] - ct_matrix[, h]), numeric(1)))
+  remaining <- colnames(ct_matrix)
+  m_singles <- numeric(length(singles))
+  for (i in seq_along(singles)) {
+    m_singles[i] <- own_m(singles[i], remaining)
+    remaining <- setdiff(remaining, singles[i])
+  }
+  m_pair <- own_m(pair[1], pair)
   data.frame(
     Gene = c(pair, rev(singles)),
-    M = c(rep(m_pair, length(pair)), m_singles),
+    M = c(rep(m_pair, length(pair)), rev(m_singles)),
     Rank = c(rep(1L, length(pair)), seq_along(singles) + 1L)
   )
 }
@@ -277,7 +286,8 @@ calibration_factor_table <- function(offsets) {
 }
 
 ## values behind a result plot as table: one row per bar with the value, the error and the ends of the error bar
-##   d: result of plot_data()
+##   d: result of plot_data(); with d$box (box_summary(), plot type "Box Plot") also median, quartiles and whiskers
+##      of the boxes, which are drawn without error bar
 ## column names as in the tables of the app (RQ, dCq, ddCq, FC)
 plot_values <- function(d) {
   df <- as.data.frame(d$plot_df)
@@ -287,7 +297,18 @@ plot_values <- function(d) {
   out[[friendly(d$err_col)]] <- df[[d$err_col]]
   out$error_bar_low <- df$err_low
   out$error_bar_high <- df$err_high
+  # an error bar of length zero (the ddCq calibrator) is not drawn, so it is not exported either (as in render_qPCR_plot)
+  no_spread <- !is.na(out$error_bar_low) & !is.na(out$error_bar_high) &
+    out$error_bar_high - out$error_bar_low <= 1e-12 * pmax(abs(df[[d$col_val]]), 1, na.rm = TRUE)
+  out$error_bar_low[no_spread] <- NA
+  out$error_bar_high[no_spread] <- NA
   if (!is.null(df$n)) out$n <- df$n
+  if (!is.null(d$box)) {
+    i <- match(paste(out$Sample, out$Gene, sep = "\r"), paste(d$box$Sample, d$box$Gene, sep = "\r"))
+    for (column in c("whisker_low", "q1", "median", "q3", "whisker_high")) out[[column]] <- d$box[[column]][i]
+    out$error_bar_low[!is.na(out$q1)] <- NA
+    out$error_bar_high[!is.na(out$q1)] <- NA
+  }
   out
 }
 
