@@ -272,8 +272,10 @@ test_that("the values behind a plot are exported with readable column names", {
     shown <- v$Sample != input$Mock     # the calibrator has no error bar
     expect_equal((v$error_bar_high - v$FC)[shown], v$FC.sem[shown])
     expect_true(all(is.na(v$error_bar_high[!shown]) & v$FC.sem[!shown] == 0))
-    expect_equal(names(plot_values(prepared_dCq_data()))[3:4], c("RQ", "RQ.sd"))
+    expect_equal(names(plot_values(prepared_dCq_data()))[3:4], c("RQ", "RQ.sem"))         # SEM is the default error type
     session$setInputs(PlotData = "-dCq")
+    expect_equal(names(plot_values(prepared_dCq_data()))[3:4], c("minus_dCq", "dCq.sem"))
+    session$setInputs(error_type = "sd")
     expect_equal(names(plot_values(prepared_dCq_data()))[3:4], c("minus_dCq", "dCq.sd"))
 
     csv <- utils::read.csv(output$download_plot_ddCq_data)

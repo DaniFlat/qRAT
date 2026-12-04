@@ -917,7 +917,7 @@ server <- function(input, output, session) {
     
     # error bars that are not symmetric around the value are named by their ends
     asymmetric <- isTRUE(any(abs(df$err_low + df$err_high - 2 * val_vec) > 1e-9 * pmax(abs(val_vec), 1), na.rm = TRUE))
-    error_name <- if (identical(get_input("error_type"), "sem")) "SEM" else "SD"   # named in the tooltip, as in a figure legend
+    error_name <- if (identical(get_input("error_type"), "sd")) "SD" else "SEM"   # named in the tooltip, as in a figure legend
     error_text <- if (asymmetric) {
       paste0("<br><b>Error bar (", error_name, "):</b> ", ifelse(is.na(df$err_low), "&ndash; (no SD)", paste0(display_number(df$err_low), " &ndash; ", display_number(df$err_high))))
     } else {
@@ -1194,7 +1194,7 @@ server <- function(input, output, session) {
       log_axis <- or_default(setting("scale"), "normal") != "normal"
       d <- plot_data(
         info[[element]], kind, samples = setting("SamplePicker"), genes = setting("GenePicker"), data_pick = data_pick,
-        error_type = or_default(setting("error_type"), "sd"), asymmetric = isTRUE(setting("asym_error")) || log_axis
+        error_type = or_default(setting("error_type"), "sem"), asymmetric = isTRUE(setting("asym_error")) || log_axis
       )
       validate(need(nrow(d$plot_df) > 0, "No data selected: choose at least one sample and one gene."))
       d$stats <- if (isTRUE(setting("show_significance"))) safely(limma()) else NULL
@@ -1999,7 +1999,7 @@ server <- function(input, output, session) {
       shown <- paste0(shown, "; box plot of the ", q, " values (median, quartiles, whiskers to the most extreme replicate within 1.5 x IQR) for samples with at least ", box_min_n, " replicates, mean for the others")
     }
     if (!isTRUE(setting("ShowErrorBar"))) return(paste0(shown, "; no error bars"))
-    error <- if (identical(setting("error_type"), "sem")) "SEM" else "SD"
+    error <- if (identical(setting("error_type"), "sd")) "SD" else "SEM"
     ratio <- shown %in% c("RQ", "Fold Change")
     log_axis <- ratio && !identical(or_default(setting("scale"), "normal"), "normal")
     paste0(shown, "; error bars: ", error,

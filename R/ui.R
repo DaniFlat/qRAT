@@ -185,7 +185,7 @@ plot_settings_sidebar <- function(sfx, exp, download_id, data_choices, format_ch
       layout_column_wrap(
         width = 1/2,
         qrat_select(paste0("scale", sfx), with_tip("Y-Axis", "Linear or logarithmic axis. Fold changes and relative quantities are ratios, so a log axis shows up- and down-regulation symmetrically. It has no zero: in a bar chart the bars start at the lower end of the axis, and the error bars are those of the dCq or ddCq value. dCq, -dCq and ddCq are log2 values already and are always shown on a linear axis."), choices = c("linear" = "normal", "log10", "log2"), selected = scale_default),
-        qrat_select(paste0("error_type", sfx), with_tip("Error Type", "SD: spread of the replicates. SEM: uncertainty of the mean. Both include the reference gene. With grouped samples they describe the biological replicates, otherwise the technical replicates. In a Box Plot only for the values drawn as a mean."), choices = c("SD" = "sd", "SEM" = "sem"))
+        qrat_select(paste0("error_type", sfx), with_tip("Error Type", "SD: spread of the replicates. SEM: uncertainty of the mean. Both include the reference gene. With grouped samples they describe the biological replicates, otherwise the technical replicates. In a Box Plot only for the values drawn as a mean."), choices = c("SD" = "sd", "SEM" = "sem"), selected = "sem")
       ),
       # one switch per line: side by side their labels wrap in the narrow sidebar (.switch-list in the styles)
       div(
